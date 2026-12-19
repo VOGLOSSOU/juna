@@ -7,6 +7,7 @@ export const sessionIdParamSchema = slugParamSchema.extend({
 });
 
 export const feexPayPaymentSchema = z.object({
+  sessionId: z.string().uuid('ID de session invalide').optional(),
   operator: z.enum(['mtn_momo', 'moov_money', 'celtiis_cash']),
   phoneNumber: z
     .string()

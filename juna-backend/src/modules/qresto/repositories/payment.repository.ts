@@ -11,7 +11,7 @@ export class QrestoPaymentRepository {
   // même verrou que l'écriture qui suit — sinon le contrôle n'est qu'indicatif.
   findPendingAttemptBySession(sessionId: string, client: Client = prisma) {
     return client.qrestoPaymentAttempt.findFirst({
-      where: { sessionId, status: 'PENDING' as QrestoPaymentAttemptStatus },
+      where: { sessionId, OR: [{ status: 'PENDING' as QrestoPaymentAttemptStatus }, { needsReview: true }] },
       orderBy: { createdAt: 'desc' },
     });
   }

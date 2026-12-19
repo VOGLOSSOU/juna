@@ -56,6 +56,31 @@ function emitPaymentCompleted(restaurantId: string, slug: string, tableNumber: n
 export class QrestoPaymentService {
   private reconciling = false;
 
+  // Consultation d'une tentative existante : aucun nouvel appel d'encaissement.
+  // Le résultat ne divulgue ni numéro de téléphone ni réponse brute de FeexPay.
+  async getSessionPaymentStatus(slug: string, sessionId: string) {
+    const restaurant = await requireRestaurant(slug);
+    const session = await prisma.qrestoTableSession.findFirst({ where: { id: sessionId, restaurantId: restaurant.id } });
+    if (!session) throw new NotFoundError('Session introuvable.', 'SESSION_NOT_FOUND');
+    let payment = await paymentRepository.findBySessionId(sessionId);
+    if (!payment) {
+      const pending = await prisma.qrestoPaymentAttempt.findFirst({
+        where: { sessionId, status: 'PENDING' }, orderBy: { createdAt: 'desc' },
+      });
+      if (pending) await this.synchronizeAttempt(pending.id);
+      payment = await paymentRepository.findBySessionId(sessionId);
+    }
+    if (payment) {
+      const { phoneNumber: _phoneNumber, ...publicPayment } = payment;
+      return { sessionId, status: 'SUCCESS' as const, payment: publicPayment, receipt: await this.buildReceipt(sessionId) };
+    }
+    // Une anomalie non résolue reste bloquante, même sur une tentative historique.
+    const review = await prisma.qrestoPaymentAttempt.findFirst({ where: { sessionId, needsReview: true } });
+    if (review) return { sessionId, status: 'REVIEW' as const };
+    const latest = await prisma.qrestoPaymentAttempt.findFirst({ where: { sessionId }, orderBy: { createdAt: 'desc' } });
+    return { sessionId, status: latest?.status === 'PENDING' ? 'PENDING' as const : latest?.status === 'FAILED' ? 'FAILED' as const : 'NONE' as const };
+  }
+
   // Montant recalculé côté serveur : jamais confiance en un total envoyé par
   // le client. Exclut les tournées annulées (déjà déduites de la note).
   // `client` permet une lecture cohérente SOUS le verrou de la transaction en
@@ -139,6 +164,9 @@ export class QrestoPaymentService {
       }
       const sessionId = current.activeSessionId;
       if (!sessionId) throw new ConflictError('Aucune session active sur cette table.', 'NO_BILLABLE_SESSION');
+      if (data.sessionId && data.sessionId !== sessionId) {
+        throw new ConflictError('La session de cette table a changé. Rechargez la note.', 'SESSION_CHANGED');
+      }
 
       const pendingAttempt = await paymentRepository.findPendingAttemptBySession(sessionId, tx);
       if (pendingAttempt) {

@@ -2,6 +2,9 @@ import { Request, Response } from 'express';
 import paymentService from '../services/payment.service';
 
 export class QrestoPaymentController {
+  async getSessionPaymentStatus(req: Request, res: Response) {
+    res.status(200).json(await paymentService.getSessionPaymentStatus(req.params.slug, req.params.sessionId));
+  }
   async payWithFeexPay(req: Request, res: Response) {
     const result = await paymentService.payWithFeexPay(req.params.slug, Number(req.params.tableNumber), req.body);
     res.status(200).json(result);

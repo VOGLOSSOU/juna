@@ -902,3 +902,26 @@ Actuellement, les vues authentifiées ([`KitchenPage.tsx`](../src/features/kitch
 
 ### 12.4 Optimisation éventuelle (hors contrat MVP requis)
 Lors du chargement de `/salle` ([`StaffRoomPage.tsx`](../src/features/staff/StaffRoomPage.tsx)) et de `/admin/encaissements` ([`AdminRevenueSection.tsx`](../src/features/admin/AdminRevenueSection.tsx)), le front appelle `getTables` puis `getOrdersForTable` pour chaque table ayant une session active. Ce comportement fonctionne directement avec les routes listées ci-dessus ; si le nombre de tables devient très élevé, un paramètre optionnel `?includeActiveOrders=true` sur `GET /tables` pourra être ajouté plus tard sans casser le contrat de base.
+
+## Complément : reprise sûre des commandes et paiements
+
+- Un envoi de commande porte un `clientRequestId`. Le navigateur le conserve dans son stockage local, par restaurant et table, avant l'appel HTTP. Une reprise ou un rechargement avec le même contenu conserve cet identifiant. Une confirmation permet de terminer cet envoi ; une nouvelle commande reçoit un nouvel identifiant.
+- Les connexions WebSocket du personnel suivent le restaurant, indépendamment des tables consultées. L'événement local `connection.resynced` provoque une relecture ; les lectures de commandes de plusieurs tables ne doivent pas elles-mêmes reconnecter le WebSocket.
+
+### `GET /api/v1/qresto/restaurants/:slug/sessions/:sessionId/payment-status`
+
+Accès public, avec les mêmes limites d'accès par table/session que le contrat actuel. Le serveur vérifie que la session appartient au restaurant. Il peut relire une tentative existante auprès de FeexPay, mais ne lance jamais un nouvel encaissement.
+
+La réponse contient `sessionId` et `status` :
+
+- `NONE` : aucune tentative enregistrée, le formulaire peut être proposé.
+- `PENDING` : confirmation en attente, aucun nouveau règlement.
+- `FAILED` : échec confirmé et absence d'anomalie non résolue, une nouvelle tentative peut être proposée.
+- `REVIEW` : anomalie à vérifier, aucun nouveau règlement tant que la situation n'est pas clarifiée.
+- `SUCCESS` : réponse contenant aussi `payment` et `receipt`, récupérable même après libération de la table. Le numéro de téléphone et les réponses brutes FeexPay ne sont pas exposés par cette route.
+
+Le navigateur conserve l'identifiant de la session dont il attend le règlement, pour reprendre la vérification après rechargement. Les erreurs `FEEXPAY_ERROR`, les coupures réseau, timeouts et erreurs serveur sont des résultats incertains, pas des preuves d'échec.
+
+L'initiation FeexPay accepte aussi `sessionId` dans son corps. S'il est fourni, il doit correspondre à la session active relue sous verrou ; sinon le serveur répond `409 SESSION_CHANGED` sans appel d'encaissement. Les anciens clients qui omettent ce champ restent compatibles.
+
+Déploiement : mettre à jour le backend avant le frontend qui utilise la nouvelle route. La protection par jetons QR reste un chantier distinct, en attente de décision.

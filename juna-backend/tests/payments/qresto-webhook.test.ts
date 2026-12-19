@@ -13,6 +13,7 @@ import qrestoPaymentRepository from '@/modules/qresto/repositories/payment.repos
 import { sendOrderConfirmedEmail, sendProviderNewOrderEmail, sendAdminPaymentReceivedEmail } from '@/services/email.service';
 import { createNotification } from '@/services/notification.service';
 import paymentRoutes from '@/routes/payment.routes';
+import qrestoRoutes from '@/modules/qresto/routes';
 import { errorHandler } from '@/middlewares/error.middleware';
 
 jest.mock('@/services/feexpay.service', () => ({
@@ -35,6 +36,7 @@ jest.mock('@/services/notification.service', () => ({ createNotification: jest.f
 const app = express();
 app.use(express.json());
 app.use('/payments', paymentRoutes);
+app.use('/qresto', qrestoRoutes);
 app.use(errorHandler);
 const webhook = (body: Record<string, unknown>) =>
   request(app)
@@ -644,4 +646,70 @@ test('une renumérotation concurrente à une commande ne produit jamais une sess
     expect(renameResult.status).toBe('fulfilled');
     expect(orderResult.status).toBe('rejected');
   }
+});
+
+test('le suivi HTTP retourne NONE quand aucun paiement n’a été lancé', async () => {
+  const res = await request(app).get(`/qresto/restaurants/${restaurantSlug}/sessions/${sessionId}/payment-status`);
+  expect(res.status).toBe(200);
+  expect(res.body).toEqual({ sessionId, status: 'NONE' });
+  expect(gateway.requestToPay).not.toHaveBeenCalled();
+});
+
+test('le suivi relit FeexPay et permet la caisse uniquement après échec confirmé', async () => {
+  const reference = `status-${randomUUID()}`;
+  await makeQrestoAttempt({ requestedSubtotalFcfa: 7000, reference });
+  gateway.getDepositStatus.mockResolvedValue({ reference, status: 'PENDING', amount: 7000 } as any);
+  const pending = await request(app).get(`/qresto/restaurants/${restaurantSlug}/sessions/${sessionId}/payment-status`);
+  expect(pending.body.status).toBe('PENDING');
+  await expect(qrestoPaymentService.markPaidAtCounter(restaurantSlug, 1, { method: 'cash', tipFcfa: 0 }))
+    .rejects.toMatchObject({ code: 'PAYMENT_ATTEMPT_IN_PROGRESS' });
+  gateway.getDepositStatus.mockResolvedValue({ reference, status: 'FAILED', amount: 7000 } as any);
+  const failed = await request(app).get(`/qresto/restaurants/${restaurantSlug}/sessions/${sessionId}/payment-status`);
+  expect(failed.body.status).toBe('FAILED');
+  await qrestoPaymentService.markPaidAtCounter(restaurantSlug, 1, { method: 'cash', tipFcfa: 0 });
+  expect(gateway.requestToPay).not.toHaveBeenCalled();
+});
+
+test('le suivi récupère le reçu historique après libération, sans numéro de téléphone', async () => {
+  await qrestoPaymentService.markPaidAtCounter(restaurantSlug, 1, { method: 'cash', tipFcfa: 0 });
+  const tableService = (await import('@/modules/qresto/services/table.service')).default;
+  await tableService.releaseTable(restaurantSlug, 1);
+  await prisma.qrestoPayment.update({ where: { sessionId }, data: { phoneNumber: '+2290166000000' } });
+  const res = await request(app).get(`/qresto/restaurants/${restaurantSlug}/sessions/${sessionId}/payment-status`);
+  expect(res.status).toBe(200);
+  expect(res.body.status).toBe('SUCCESS');
+  expect(res.body.receipt.totalFcfa).toBe(7000);
+  expect(res.body.payment.sessionId).toBe(sessionId);
+  expect(res.body.payment).not.toHaveProperty('phoneNumber');
+  expect(gateway.requestToPay).not.toHaveBeenCalled();
+});
+
+test('le suivi ne divulgue pas la session d’un autre restaurant', async () => {
+  const other = await prisma.qrestoRestaurant.create({ data: { slug: `other-status-${randomUUID()}`, name: 'Autre' } });
+  try {
+    const res = await request(app).get(`/qresto/restaurants/${other.slug}/sessions/${sessionId}/payment-status`);
+    expect(res.status).toBe(404);
+    expect(gateway.getDepositStatus).not.toHaveBeenCalled();
+  } finally {
+    await prisma.qrestoRestaurant.delete({ where: { id: other.id } });
+  }
+});
+
+test('un paiement nécessitant revue reste bloquant même si sa tentative est FAILED', async () => {
+  const attempt = await makeQrestoAttempt({ requestedSubtotalFcfa: 7000 });
+  await prisma.qrestoPaymentAttempt.update({ where: { id: attempt.id }, data: { status: 'FAILED', needsReview: true } });
+  const res = await request(app).get(`/qresto/restaurants/${restaurantSlug}/sessions/${sessionId}/payment-status`);
+  expect(res.body.status).toBe('REVIEW');
+  await expect(qrestoPaymentService.markPaidAtCounter(restaurantSlug, 1, { method: 'cash', tipFcfa: 0 }))
+    .rejects.toMatchObject({ code: 'PAYMENT_ATTEMPT_IN_PROGRESS' });
+  expect(gateway.requestToPay).not.toHaveBeenCalled();
+});
+
+test('une page ancienne ne peut lancer un paiement pour la nouvelle session de la table', async () => {
+  const res = await request(app).post(`/qresto/restaurants/${restaurantSlug}/tables/1/payments/feexpay`)
+    .send({ sessionId: randomUUID(), operator: 'mtn_momo', phoneNumber: '+2290166000000', tipFcfa: 0 });
+  expect(res.status).toBe(409);
+  expect(res.body.code).toBe('SESSION_CHANGED');
+  expect(gateway.requestToPay).not.toHaveBeenCalled();
+  expect(await prisma.qrestoPaymentAttempt.count({ where: { sessionId } })).toBe(0);
 });

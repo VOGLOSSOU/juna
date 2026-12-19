@@ -233,6 +233,11 @@ router.post(
 );
 
 // --- Paiements ---
+router.get(
+  '/restaurants/:slug/sessions/:sessionId/payment-status',
+  validateQrestoParams(sessionIdParamSchema),
+  handled((req, res) => paymentController.getSessionPaymentStatus(req, res))
+);
 router.post(
   '/restaurants/:slug/tables/:tableNumber/payments/feexpay',
   validateQrestoParams(tableNumberParamSchema),
