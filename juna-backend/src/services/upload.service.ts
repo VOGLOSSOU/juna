@@ -2,7 +2,7 @@ import cloudinary from '@/config/cloudinary';
 import { ValidationError } from '@/utils/errors.util';
 import { ERROR_CODES } from '@/constants/errors';
 
-export type UploadFolder = 'avatars' | 'meals' | 'subscriptions' | 'providers' | 'documents';
+export type UploadFolder = 'avatars' | 'meals' | 'subscriptions' | 'providers' | 'documents' | 'qresto-dishes';
 
 const ALLOWED_FORMATS = ['jpg', 'jpeg', 'png', 'webp'];
 const MAX_FILE_SIZE = parseInt(process.env.MAX_FILE_SIZE || '5242880'); // 5MB par défaut

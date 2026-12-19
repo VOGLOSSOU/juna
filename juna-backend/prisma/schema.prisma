@@ -259,26 +259,26 @@ model UserProfile {
 }
 
 model Provider {
-  id              String         @id @default(uuid()) @db.Uuid
-  userId          String         @unique @db.Uuid
-  businessName    String
-  description     String?        @db.Text
-  businessAddress String
-  logo            String
-  cityId          String         @db.Uuid
-  acceptsDelivery Boolean        @default(false)
-  acceptsPickup   Boolean        @default(false)
-  deliveryZones   Json?
-  documentUrl     String?
+  id                String         @id @default(uuid()) @db.Uuid
+  userId            String         @unique @db.Uuid
+  businessName      String
+  description       String?        @db.Text
+  businessAddress   String
+  logo              String
+  cityId            String         @db.Uuid
+  acceptsDelivery   Boolean        @default(false)
+  acceptsPickup     Boolean        @default(false)
+  deliveryZones     Json?
+  documentUrl       String?
   // Numéro Mobile Money sur lequel le prestataire reçoit ses versements (FeexPay payout).
   // Format attendu : indicatif pays + 10 chiffres, ex "2290163000000".
-  payoutPhoneNumber String?       @db.VarChar(20)
+  payoutPhoneNumber String?        @db.VarChar(20)
   payoutNetwork     PayoutNetwork?
-  status          ProviderStatus @default(PENDING)
-  rating          Float          @default(0)
-  totalReviews    Int            @default(0)
-  createdAt       DateTime       @default(now())
-  updatedAt       DateTime       @updatedAt
+  status            ProviderStatus @default(PENDING)
+  rating            Float          @default(0)
+  totalReviews      Int            @default(0)
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
 
   // Relations
   user                  User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -288,6 +288,9 @@ model Provider {
   landmarks             ProviderLandmark[]
   subscriptionProposals SubscriptionProposal[]
   payouts               Payout[]
+  // Lien optionnel vers un restaurant QResto (module séparé) — réservé à une
+  // évolution future, jamais utilisé par l'authentification QResto aujourd'hui.
+  qrestoRestaurant      QrestoRestaurant?
 
   @@index([status])
   @@index([cityId])
@@ -436,43 +439,43 @@ model Order {
 // Durable administrator alerts. The id is also the email provider idempotency key,
 // distinct from customer/provider notification keys for the same business event.
 model AdminEmailEvent {
-  id            String   @id @default(uuid()) @db.Uuid
-  eventKey      String   @unique
+  id            String    @id @default(uuid()) @db.Uuid
+  eventKey      String    @unique
   kind          String
-  orderId       String   @db.Uuid
+  orderId       String    @db.Uuid
   sentAt        DateTime?
-  claimToken    String?  @db.Uuid
+  claimToken    String?   @db.Uuid
   nextAttemptAt DateTime?
-  createdAt     DateTime @default(now())
-  order         Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  createdAt     DateTime  @default(now())
+  order         Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
 
   @@index([sentAt, nextAttemptAt])
   @@map("admin_email_events")
 }
 
 model Payment {
-  id              String        @id @default(uuid()) @db.Uuid
-  orderId         String        @unique @db.Uuid
-  userId          String        @db.Uuid
-  amount          Float
-  currency        String        @default("XOF")
-  method          PaymentMethod
-  status          PaymentStatus @default(PENDING)
-  transactionId   String?       @unique
+  id                      String        @id @default(uuid()) @db.Uuid
+  orderId                 String        @unique @db.Uuid
+  userId                  String        @db.Uuid
+  amount                  Float
+  currency                String        @default("XOF")
+  method                  PaymentMethod
+  status                  PaymentStatus @default(PENDING)
+  transactionId           String?       @unique
   // Existing rows remain PawaPay unless the migration can identify FeexPay.
-  gateway         String        @default("PAWAPAY")
-  gatewayResponse Json?
-  paidAt          DateTime?
+  gateway                 String        @default("PAWAPAY")
+  gatewayResponse         Json?
+  paidAt                  DateTime?
   // Durable delivery state for the administrator's FeexPay payment email.
   adminEmailSentAt        DateTime?
-  adminEmailClaimToken    String?   @db.Uuid
+  adminEmailClaimToken    String?       @db.Uuid
   adminEmailNextAttemptAt DateTime?
-  createdAt       DateTime      @default(now())
-  updatedAt       DateTime      @updatedAt
+  createdAt               DateTime      @default(now())
+  updatedAt               DateTime      @updatedAt
 
   // Relations
-  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  user  User  @relation(fields: [userId], references: [id])
+  order    Order            @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  user     User             @relation(fields: [userId], references: [id])
   attempts PaymentAttempt[]
 
   @@index([userId])
@@ -509,31 +512,31 @@ model PaymentAttempt {
 }
 
 model Payout {
-  id          String       @id @default(uuid()) @db.Uuid
-  orderId     String       @unique @db.Uuid
-  providerId  String       @db.Uuid
+  id                        String         @id @default(uuid()) @db.Uuid
+  orderId                   String         @unique @db.Uuid
+  providerId                String         @db.Uuid
   // Figé au moment de l'activation — jamais recalculé depuis le profil du
   // prestataire, qui peut avoir changé entre temps.
-  amount      Float
+  amount                    Float
   // Null si le prestataire n'avait pas encore configuré son numéro au moment
   // de la tentative — le Payout existe quand même, pour rester visible/traçable.
-  phoneNumber String?
-  network     PayoutNetwork?
-  status      PayoutStatus @default(PENDING)
-  mode        PayoutMode   @default(AUTOMATIC)
-  reference   String?      @unique
-  gatewayResponse Json?
-  needsReview Boolean      @default(false)
-  reviewReason String?
-  lastCheckedAt DateTime?
-  paidAt      DateTime?
+  phoneNumber               String?
+  network                   PayoutNetwork?
+  status                    PayoutStatus   @default(PENDING)
+  mode                      PayoutMode     @default(AUTOMATIC)
+  reference                 String?        @unique
+  gatewayResponse           Json?
+  needsReview               Boolean        @default(false)
+  reviewReason              String?
+  lastCheckedAt             DateTime?
+  paidAt                    DateTime?
   // Reprise de l'email de succès en cas de panne, même mécanisme que
   // Payment.adminEmail* (bail atomique + nouvelle tentative différée).
   successEmailSentAt        DateTime?
-  successEmailClaimToken    String?    @db.Uuid
+  successEmailClaimToken    String?        @db.Uuid
   successEmailNextAttemptAt DateTime?
-  createdAt   DateTime     @default(now())
-  updatedAt   DateTime     @updatedAt
+  createdAt                 DateTime       @default(now())
+  updatedAt                 DateTime       @updatedAt
 
   // Relations
   order    Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
@@ -894,9 +897,9 @@ model ActiveSubscription {
 
 // Favoris privés du compte ; la clé composée interdit les doublons.
 model Favorite {
-  userId         String   @db.Uuid
-  subscriptionId String   @db.Uuid
-  createdAt      DateTime @default(now())
+  userId         String       @db.Uuid
+  subscriptionId String       @db.Uuid
+  createdAt      DateTime     @default(now())
   user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
   subscription   Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
 
@@ -904,4 +907,241 @@ model Favorite {
   @@index([userId, createdAt])
   @@index([subscriptionId])
   @@map("favorites")
+}
+
+// ============================================
+// QRESTO — module de commande à table par QR code.
+// Domaine et code (src/modules/qresto/) totalement séparés de Juna Eats.
+// Seuls points de partage volontaires : la base Postgres, le client FeexPay
+// technique et l'utilitaire JWT (avec un claim audience dédié). Aucun modèle
+// ci-dessous n'est référencé par le domaine Juna Eats existant.
+// ============================================
+
+enum QrestoStaffRole {
+  kitchen
+  staff
+  admin
+}
+
+enum QrestoTableStatus {
+  free
+  occupied
+  bill_requested
+  paid
+}
+
+enum QrestoOrderStatus {
+  pending
+  preparing
+  ready
+  completed
+  cancelled
+}
+
+enum QrestoPaymentChannel {
+  feexpay
+  cash
+  tpe
+}
+
+// Statuts d'une tentative de paiement QResto — même logique que l'existant
+// PaymentAttempt (Juna Eats) : PENDING tant que FeexPay n'a pas confirmé.
+enum QrestoPaymentAttemptStatus {
+  PENDING
+  SUCCESS
+  FAILED
+}
+
+model QrestoRestaurant {
+  id         String   @id @default(uuid()) @db.Uuid
+  slug       String   @unique
+  name       String
+  currency   String   @default("FCFA")
+  // Lien optionnel vers un compte Juna Eats existant — réservé à une
+  // évolution future, jamais utilisé par l'authentification QResto aujourd'hui.
+  providerId String?  @unique @db.Uuid
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  provider        Provider?              @relation(fields: [providerId], references: [id])
+  categories      QrestoCategory[]
+  dishes          QrestoDish[]
+  tables          QrestoTable[]
+  sessions        QrestoTableSession[]
+  orders          QrestoOrder[]
+  payments        QrestoPayment[]
+  paymentAttempts QrestoPaymentAttempt[]
+  staff           QrestoStaffAccount[]
+
+  @@map("qresto_restaurants")
+}
+
+model QrestoCategory {
+  id           String   @id @default(uuid()) @db.Uuid
+  restaurantId String   @db.Uuid
+  name         String
+  position     Int
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  restaurant QrestoRestaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  dishes     QrestoDish[]
+
+  @@unique([restaurantId, name])
+  @@index([restaurantId, position])
+  @@map("qresto_categories")
+}
+
+model QrestoDish {
+  id           String   @id @default(uuid()) @db.Uuid
+  restaurantId String   @db.Uuid
+  categoryId   String   @db.Uuid
+  name         String
+  description  String   @db.Text
+  priceFcfa    Int
+  imageUrl     String
+  available    Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  restaurant QrestoRestaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  category   QrestoCategory   @relation(fields: [categoryId], references: [id])
+
+  @@index([restaurantId])
+  @@index([categoryId])
+  @@map("qresto_dishes")
+}
+
+model QrestoTable {
+  id              String            @id @default(uuid()) @db.Uuid
+  restaurantId    String            @db.Uuid
+  tableNumber     Int
+  status          QrestoTableStatus @default(free)
+  // Reflet dénormalisé de la session active — mis à jour dans la même
+  // transaction que les changements de statut (jamais de relation Prisma
+  // formelle ici : la session référence déjà sa table par restaurantId+tableNumber).
+  activeSessionId String?           @db.Uuid
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+
+  restaurant QrestoRestaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  @@unique([restaurantId, tableNumber])
+  @@map("qresto_tables")
+}
+
+model QrestoTableSession {
+  id           String            @id @default(uuid()) @db.Uuid
+  restaurantId String            @db.Uuid
+  tableNumber  Int
+  status       QrestoTableStatus
+  openedAt     DateTime          @default(now())
+  closedAt     DateTime?
+  createdAt    DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
+
+  restaurant      QrestoRestaurant       @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  orders          QrestoOrder[]
+  payment         QrestoPayment?
+  paymentAttempts QrestoPaymentAttempt[]
+
+  @@index([restaurantId, tableNumber])
+  @@index([restaurantId, status])
+  @@map("qresto_table_sessions")
+}
+
+model QrestoOrder {
+  id                 String            @id @default(uuid()) @db.Uuid
+  sessionId          String            @db.Uuid
+  restaurantId       String            @db.Uuid
+  tableNumber        Int
+  orderNumber        String
+  // Snapshot figé à l'envoi en cuisine : [{dishId, dishName, unitPriceFcfa, quantity}].
+  // Jamais recalculé depuis QrestoDish après coup — protège l'historique des
+  // commandes/reçus même si le plat change de prix ou est supprimé ensuite.
+  items              Json
+  kitchenNote        String?
+  status             QrestoOrderStatus @default(pending)
+  cancellationReason String?
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+
+  restaurant QrestoRestaurant   @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  session    QrestoTableSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@unique([restaurantId, orderNumber])
+  @@index([restaurantId, status, createdAt])
+  @@index([sessionId])
+  @@map("qresto_orders")
+}
+
+model QrestoPayment {
+  id           String               @id @default(uuid()) @db.Uuid
+  sessionId    String               @unique @db.Uuid
+  restaurantId String               @db.Uuid
+  tableNumber  Int
+  reference    String               @unique
+  channel      QrestoPaymentChannel
+  operator     String?
+  phoneNumber  String?
+  subtotalFcfa Int
+  tipFcfa      Int                  @default(0)
+  totalFcfa    Int
+  paidAt       DateTime             @default(now())
+  createdAt    DateTime             @default(now())
+
+  restaurant QrestoRestaurant   @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  session    QrestoTableSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([restaurantId, paidAt])
+  @@map("qresto_payments")
+}
+
+// Miroir de PaymentAttempt (Juna Eats) : nécessaire pour que le webhook FeexPay
+// partagé retrouve une tentative QResto en attente à partir d'un callback_info,
+// sans jamais faire confiance au corps du webhook comme preuve de paiement.
+model QrestoPaymentAttempt {
+  id                    String                     @id @default(uuid()) @db.Uuid
+  restaurantId          String                     @db.Uuid
+  sessionId             String                     @db.Uuid
+  reference             String?                    @unique
+  callbackInfo          String
+  // Montant/pourboire figés à l'initiation — jamais recalculés à la
+  // confirmation, pour ne pas dériver si une tournée est annulée pendant
+  // qu'un paiement Mobile Money est en vol.
+  requestedSubtotalFcfa Int
+  requestedTipFcfa      Int
+  status                QrestoPaymentAttemptStatus @default(PENDING)
+  gatewayResponse       Json?
+  // Même mécanisme de réconciliation que PaymentAttempt (Juna Eats) : jamais
+  // conclure un échec sans preuve, juste signaler pour vérification.
+  lastCheckedAt         DateTime?
+  needsReview           Boolean                    @default(false)
+  reviewReason          String?
+  createdAt             DateTime                   @default(now())
+  updatedAt             DateTime                   @updatedAt
+
+  restaurant QrestoRestaurant   @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  session    QrestoTableSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([restaurantId, sessionId, status])
+  @@index([callbackInfo])
+  @@map("qresto_payment_attempts")
+}
+
+model QrestoStaffAccount {
+  id           String          @id @default(uuid()) @db.Uuid
+  restaurantId String          @db.Uuid
+  name         String
+  email        String          @unique
+  passwordHash String
+  role         QrestoStaffRole
+  active       Boolean         @default(true)
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+
+  restaurant QrestoRestaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  @@index([restaurantId])
+  @@map("qresto_staff_accounts")
 }

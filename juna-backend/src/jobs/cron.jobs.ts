@@ -6,6 +6,7 @@ import paymentService from '@/services/payment.service';
 import paymentEmailService from '@/services/payment-email.service';
 import payoutService from '@/services/payout.service';
 import adminEventEmailService from '@/services/admin-event-email.service';
+import qrestoPaymentService from '@/modules/qresto/services/payment.service';
 
 /**
  * Job cron pour nettoyer les abonnements actifs expirés
@@ -91,6 +92,13 @@ export const startCronJobs = () => {
       await payoutService.reconcilePendingPayouts();
     } catch (error) {
       logError('Payout reconciliation failed', error);
+    }
+  }, { timezone: 'UTC' });
+  cron.schedule('* * * * *', async () => {
+    try {
+      await qrestoPaymentService.reconcilePendingAttempts();
+    } catch (error) {
+      logError('QResto payment reconciliation failed', error);
     }
   }, { timezone: 'UTC' });
   logInfo('Cron jobs started successfully');

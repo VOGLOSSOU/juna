@@ -19,6 +19,7 @@ import subscriptionProposalRoutes from './subscription-proposal.routes';
 // import ticketRoutes from './ticket.routes';
 import notificationRoutes from './notification.routes';
 // import referralRoutes from './referral.routes';
+import qrestoRoutes from '@/modules/qresto/routes';
 
 const router = Router();
 
@@ -44,5 +45,11 @@ router.use('/subscription-proposals', subscriptionProposalRoutes);
 // router.use('/tickets', ticketRoutes);
 router.use('/notifications', notificationRoutes);
 // router.use('/referrals', referralRoutes);
+
+// Module QResto (commande à table par QR code) : domaine et routes séparés
+// de Juna Eats. Son propre préfixe évite toute collision (ex. /auth/login)
+// avec les routes existantes. Le futur adaptateur front QResto devra
+// préfixer ses appels par /qresto en plus de VITE_API_BASE_URL.
+router.use('/qresto', qrestoRoutes);
 
 export default router;

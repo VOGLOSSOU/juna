@@ -1,13 +1,29 @@
 import { Request, Response, NextFunction } from 'express';
 import paymentService from '@/services/payment.service';
-import { UnauthorizedError } from '@/utils/errors.util';
+import qrestoPaymentService from '@/modules/qresto/services/payment.service';
+import { AppError, UnauthorizedError } from '@/utils/errors.util';
 import { feexPayWebhookSchema, initiateDepositSchema } from '@/validators/payment.validator';
 
 export class PaymentController {
+  // Point d'entrée FeexPay unique, partagé avec QResto (même compte marchand).
+  // Le comportement Juna Eats existant reste strictement inchangé : on ne
+  // tente QResto QUE si Juna Eats répond explicitement "référence inconnue",
+  // jamais sur une autre erreur (jamais de double traitement, jamais de
+  // bascule sur une erreur ambiguë).
   async webhook(req: Request, res: Response, next: NextFunction) {
     try {
-      const result = await paymentService.handleWebhook(feexPayWebhookSchema.parse(req.body));
-      res.status(200).json({ success: true, data: result });
+      const payload = feexPayWebhookSchema.parse(req.body);
+      try {
+        const result = await paymentService.handleWebhook(payload);
+        res.status(200).json({ success: true, data: result });
+      } catch (err) {
+        if (err instanceof AppError && err.code === 'PAYMENT_ATTEMPT_NOT_FOUND') {
+          const result = await qrestoPaymentService.handleWebhook(payload);
+          res.status(200).json({ success: true, data: result });
+          return;
+        }
+        throw err;
+      }
     } catch (err) {
       next(err);
     }

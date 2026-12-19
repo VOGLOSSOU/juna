@@ -52,7 +52,16 @@ process.on('uncaughtException', (err) => {
     const server = app.listen(env.port, () => {
       console.log(`🚀 Server running on http://localhost:${env.port}`);
     });
-    
+
+    console.log('8. Attaching QResto realtime (WS)...');
+    try {
+      const { attachQrestoRealtime } = await import('@/modules/qresto/realtime');
+      attachQrestoRealtime(server);
+      console.log('✅ QResto realtime attached');
+    } catch (realtimeError) {
+      console.warn('⚠️ QResto realtime unavailable — continuing without it');
+    }
+
   } catch (error) {
     console.error('❌ FATAL ERROR:', error);
     process.exit(1);
