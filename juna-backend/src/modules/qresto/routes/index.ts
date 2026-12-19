@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { uploadMiddleware } from '@/middlewares/upload.middleware';
+import { authRateLimiter } from '@/middlewares/rateLimiter.middleware';
 import { handled, qrestoErrorHandler } from '../utils/http.util';
 import { qrestoAuthenticate, requireQrestoRole } from '../middlewares/qresto-auth.middleware';
 import {
@@ -16,7 +17,7 @@ import paymentController from '../controllers/payment.controller';
 import staffController from '../controllers/staff.controller';
 import uploadController from '../controllers/upload.controller';
 
-import { qrestoLoginSchema } from '../validators/auth.validator';
+import { qrestoLoginSchema, qrestoRegisterSchema } from '../validators/auth.validator';
 import { slugParamSchema, tableNumberParamSchema } from '../validators/common.validator';
 import {
   createCategorySchema,
@@ -54,7 +55,10 @@ const router = Router();
 const STAFF_ROLES = ['kitchen', 'staff', 'admin'] as const;
 
 // --- Auth ---
-router.post('/auth/login', validateQrestoBody(qrestoLoginSchema), handled((req, res) => authController.login(req, res)));
+router.post('/auth/login', authRateLimiter, validateQrestoBody(qrestoLoginSchema), handled((req, res) => authController.login(req, res)));
+// Inscription publique : même limiteur que /auth/login (5 req/15min par IP)
+// pour éviter la création en masse de faux restaurants.
+router.post('/auth/register', authRateLimiter, validateQrestoBody(qrestoRegisterSchema), handled((req, res) => authController.register(req, res)));
 router.post('/auth/logout', qrestoAuthenticate, handled((req, res) => authController.logout(req, res)));
 router.get('/auth/session', qrestoAuthenticate, handled((req, res) => authController.getSession(req, res)));
 

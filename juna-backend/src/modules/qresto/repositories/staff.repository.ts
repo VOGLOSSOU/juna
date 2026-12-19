@@ -1,5 +1,5 @@
 import prisma from '@/config/database';
-import { Prisma } from '@prisma/client';
+import { Prisma, QrestoStaffRole } from '@prisma/client';
 
 export class QrestoStaffRepository {
   findByEmail(email: string) {
@@ -9,7 +9,10 @@ export class QrestoStaffRepository {
     });
   }
   findById(staffId: string) {
-    return prisma.qrestoStaffAccount.findUnique({ where: { id: staffId } });
+    return prisma.qrestoStaffAccount.findUnique({
+      where: { id: staffId },
+      include: { restaurant: { select: { id: true, slug: true } } },
+    });
   }
   listByRestaurant(restaurantId: string) {
     return prisma.qrestoStaffAccount.findMany({
@@ -28,6 +31,15 @@ export class QrestoStaffRepository {
     role: 'kitchen' | 'staff';
   }) {
     return prisma.qrestoStaffAccount.create({ data });
+  }
+  // Distinct de create() : réservé à l'inscription d'un nouveau restaurant
+  // (seul chemin autorisé à créer un compte admin directement, jamais exposé
+  // via staff.service.ts qui ne valide que 'kitchen'/'staff').
+  createAdmin(
+    client: Prisma.TransactionClient | typeof prisma,
+    data: { restaurantId: string; name: string; email: string; passwordHash: string }
+  ) {
+    return client.qrestoStaffAccount.create({ data: { ...data, role: QrestoStaffRole.admin } });
   }
   update(staffId: string, data: Prisma.QrestoStaffAccountUpdateInput) {
     return prisma.qrestoStaffAccount.update({ where: { id: staffId }, data });

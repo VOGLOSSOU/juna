@@ -8,6 +8,11 @@ export class QrestoAuthController {
     res.status(200).json(result);
   }
 
+  async register(req: Request, res: Response) {
+    const result = await authService.register(req.body);
+    res.status(201).json(result);
+  }
+
   async logout(_req: Request, res: Response) {
     // JWT sans état et sans liste de révocation pour l'instant : rien à faire
     // côté serveur, le client oublie simplement son token.
@@ -16,8 +21,12 @@ export class QrestoAuthController {
 
   async getSession(req: Request, res: Response) {
     const staff = (req as Request & { qrestoStaff: QrestoAuthUser }).qrestoStaff;
-    const user = await authService.getSession(staff.id);
-    res.status(200).json({ user, token: req.headers.authorization!.slice('Bearer '.length) });
+    const session = await authService.getSession(staff.id);
+    res.status(200).json({
+      user: session.user,
+      restaurantSlug: session.restaurantSlug,
+      token: req.headers.authorization!.slice('Bearer '.length),
+    });
   }
 }
 
