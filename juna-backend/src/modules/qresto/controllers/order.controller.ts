@@ -13,6 +13,11 @@ export class QrestoOrderController {
     res.status(200).json(orders);
   }
 
+  async getOrdersForOpenSessions(req: Request, res: Response) {
+    const orders = await orderService.getOrdersForOpenSessions(req.params.slug);
+    res.status(200).json(orders);
+  }
+
   async createOrder(req: Request, res: Response) {
     const order = await orderService.createOrder(req.params.slug, Number(req.params.tableNumber), req.body);
     res.status(201).json(order);

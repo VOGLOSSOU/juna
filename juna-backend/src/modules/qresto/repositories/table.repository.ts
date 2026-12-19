@@ -32,11 +32,13 @@ export class QrestoTableRepository {
     await tx.$queryRaw`SELECT id FROM qresto_tables WHERE id = ${tableId}::uuid FOR UPDATE`;
   }
 
-  findActiveSession(restaurantId: string, tableNumber: number) {
-    return prisma.qrestoTableSession.findFirst({
-      where: { restaurantId, tableNumber, status: { not: 'free' as QrestoTableStatus } },
-      orderBy: { openedAt: 'desc' },
-    });
+  // Suit le pointeur `activeSessionId` de la table — jamais une recherche par
+  // statut seul : une session clôturée garde son dernier statut (ex. 'paid')
+  // et resterait sinon trouvée comme « active » après la libération de la table.
+  async findActiveSession(restaurantId: string, tableNumber: number) {
+    const table = await this.findByNumber(restaurantId, tableNumber);
+    if (!table?.activeSessionId) return null;
+    return this.findSessionById(table.activeSessionId);
   }
   findSessionById(sessionId: string) {
     return prisma.qrestoTableSession.findUnique({ where: { id: sessionId } });

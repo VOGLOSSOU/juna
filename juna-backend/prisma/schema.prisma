@@ -1063,6 +1063,10 @@ model QrestoOrder {
   kitchenNote        String?
   status             QrestoOrderStatus @default(pending)
   cancellationReason String?
+  // Jeton généré côté client à chaque envoi de tournée : une reprise après
+  // réponse perdue renvoie le même jeton plutôt que d'en créer un nouveau,
+  // ce qui permet de retrouver la commande déjà créée au lieu de la dupliquer.
+  clientRequestId    String?           @db.Uuid
   createdAt          DateTime          @default(now())
   updatedAt          DateTime          @updatedAt
 
@@ -1070,6 +1074,7 @@ model QrestoOrder {
   session    QrestoTableSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
 
   @@unique([restaurantId, orderNumber])
+  @@unique([restaurantId, clientRequestId])
   @@index([restaurantId, status, createdAt])
   @@index([sessionId])
   @@map("qresto_orders")

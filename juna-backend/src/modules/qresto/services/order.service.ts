@@ -35,6 +35,14 @@ export class QrestoOrderService {
     return orderRepository.listActive(restaurant.id);
   }
 
+  // Toutes les commandes des sessions encore ouvertes, en un seul appel —
+  // destiné aux vues qui doivent afficher l'addition de chaque table occupée
+  // sans multiplier les requêtes (une par table).
+  async getOrdersForOpenSessions(slug: string) {
+    const restaurant = await requireRestaurant(slug);
+    return orderRepository.listForOpenSessions(restaurant.id);
+  }
+
   async getOrdersForTable(slug: string, tableNumber: number) {
     const restaurant = await requireRestaurant(slug);
     const table = await tableRepository.findByNumber(restaurant.id, tableNumber);
@@ -45,6 +53,15 @@ export class QrestoOrderService {
 
   async createOrder(slug: string, tableNumber: number, data: CreateOrderDTO) {
     const restaurant = await requireRestaurant(slug);
+
+    // Reprise après réponse perdue : un envoi déjà traité avec ce jeton est
+    // retourné tel quel, jamais recréé. Le client renvoie le même jeton tant
+    // qu'il n'a pas reçu de réponse confirmée pour cet envoi précis.
+    if (data.clientRequestId) {
+      const existing = await orderRepository.findByClientRequestId(restaurant.id, data.clientRequestId);
+      if (existing) return existing;
+    }
+
     const table = await tableRepository.findByNumber(restaurant.id, tableNumber);
     if (!table) throw new NotFoundError('Table introuvable.', 'TABLE_NOT_FOUND');
 
@@ -73,6 +90,16 @@ export class QrestoOrderService {
         const order = await prisma.$transaction(async (tx) => {
           await tableRepository.lockTable(tx, table.id);
           const current = await tx.qrestoTable.findUniqueOrThrow({ where: { id: table.id } });
+          // Le numéro peut avoir changé entre la lecture faite avant le verrou
+          // et son acquisition (renumérotation concurrente) : une table déjà
+          // libre au moment de la renumérotation a pu être renommée, et créer
+          // ici une session sous l'ancien numéro la désynchroniserait de la
+          // table réelle. Une renumérotation n'est elle-même possible que sur
+          // une table libre (voir table.service.ts), donc ce cas ne peut
+          // survenir que si aucune session n'existait encore ici.
+          if (current.tableNumber !== tableNumber) {
+            throw new NotFoundError('Table introuvable.', 'TABLE_NOT_FOUND');
+          }
           if (current.status === 'paid') {
             throw new ConflictError(
               'Cette table est déjà payée. Veuillez attendre que le serveur libère la table.',
@@ -114,17 +141,27 @@ export class QrestoOrderService {
             orderNumber: orderNumberFor(count),
             items: resolvedItems as unknown as Prisma.InputJsonValue,
             kitchenNote: data.kitchenNote,
+            clientRequestId: data.clientRequestId,
           });
         });
 
         emit('order.created', restaurant.id, slug, { orderId: order.id, tableNumber });
         return order;
       } catch (error) {
-        const isOrderNumberClash =
-          error instanceof Prisma.PrismaClientKnownRequestError &&
-          error.code === 'P2002' &&
-          attempt < 4;
-        if (!isOrderNumberClash) throw error;
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+          const target = Array.isArray(error.meta?.target) ? (error.meta.target as string[]) : [];
+          if (data.clientRequestId && target.includes('clientRequestId')) {
+            // Une requête concurrente avec le même jeton vient de créer la
+            // commande (double-clic, deux reprises en parallèle) : la
+            // renvoyer, jamais réessayer avec un nouveau numéro.
+            const existing = await orderRepository.findByClientRequestId(restaurant.id, data.clientRequestId);
+            if (existing) return existing;
+          }
+          if (target.includes('orderNumber') && attempt < 4) {
+            continue; // Collision sur le numéro de commande : nouvelle tentative.
+          }
+        }
+        throw error;
       }
     }
     throw new ConflictError('Impossible de générer un numéro de commande, réessayez.', 'ORDER_NUMBER_CONFLICT');

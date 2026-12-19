@@ -97,17 +97,29 @@ export class QrestoTableService {
     const restaurant = await requireRestaurant(slug);
     const table = await tableRepository.findById(restaurant.id, tableId);
     if (!table) throw new NotFoundError('Table introuvable.', 'TABLE_NOT_FOUND');
-    if (table.status !== 'free') {
-      throw new ConflictError(
-        'Impossible de renuméroter une table ayant une session active.',
-        'TABLE_HAS_ACTIVE_SESSION'
-      );
-    }
-    const existing = await tableRepository.findByNumber(restaurant.id, data.tableNumber);
-    if (existing && existing.id !== tableId) {
-      throw new ConflictError(`La table ${data.tableNumber} existe déjà.`, 'TABLE_NUMBER_TAKEN');
-    }
-    const updated = await tableRepository.updateTable(prisma, tableId, { tableNumber: data.tableNumber });
+
+    // Même verrou que pour une commande : le statut « libre » relu avant
+    // l'écriture doit être celui relu SOUS verrou, jamais celui lu avant —
+    // une commande concurrente qui occupe la table entre les deux rendrait
+    // la renumérotation incohérente avec la session qui vient de s'ouvrir.
+    const updated = await prisma.$transaction(async (tx) => {
+      await tableRepository.lockTable(tx, tableId);
+      const current = await tx.qrestoTable.findUniqueOrThrow({ where: { id: tableId } });
+      if (current.status !== 'free') {
+        throw new ConflictError(
+          'Impossible de renuméroter une table ayant une session active.',
+          'TABLE_HAS_ACTIVE_SESSION'
+        );
+      }
+      const existing = await tx.qrestoTable.findUnique({
+        where: { restaurantId_tableNumber: { restaurantId: restaurant.id, tableNumber: data.tableNumber } },
+      });
+      if (existing && existing.id !== tableId) {
+        throw new ConflictError(`La table ${data.tableNumber} existe déjà.`, 'TABLE_NUMBER_TAKEN');
+      }
+      return tableRepository.updateTable(tx, tableId, { tableNumber: data.tableNumber });
+    });
+
     emitTableUpdated(restaurant.id, slug, { tableId, tableNumber: data.tableNumber });
     return updated;
   }
@@ -116,13 +128,19 @@ export class QrestoTableService {
     const restaurant = await requireRestaurant(slug);
     const table = await tableRepository.findByNumber(restaurant.id, tableNumber);
     if (!table) throw new NotFoundError('Table introuvable.', 'TABLE_NOT_FOUND');
-    if (table.status !== 'free') {
-      throw new ConflictError(
-        'Impossible de supprimer une table ayant une session active.',
-        'TABLE_HAS_ACTIVE_SESSION'
-      );
-    }
-    await tableRepository.deleteTable(table.id);
+
+    await prisma.$transaction(async (tx) => {
+      await tableRepository.lockTable(tx, table.id);
+      const current = await tx.qrestoTable.findUniqueOrThrow({ where: { id: table.id } });
+      if (current.status !== 'free') {
+        throw new ConflictError(
+          'Impossible de supprimer une table ayant une session active.',
+          'TABLE_HAS_ACTIVE_SESSION'
+        );
+      }
+      await tx.qrestoTable.delete({ where: { id: table.id } });
+    });
+
     emitTableUpdated(restaurant.id, slug, { tableNumber });
   }
 }

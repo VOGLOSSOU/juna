@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { uploadMiddleware } from '@/middlewares/upload.middleware';
-import { authRateLimiter } from '@/middlewares/rateLimiter.middleware';
+import { authRateLimiter, qrestoRateLimiter } from '@/middlewares/rateLimiter.middleware';
 import { handled, qrestoErrorHandler } from '../utils/http.util';
 import { qrestoAuthenticate, requireQrestoRole } from '../middlewares/qresto-auth.middleware';
 import {
@@ -53,6 +53,8 @@ import {
 
 const router = Router();
 const STAFF_ROLES = ['kitchen', 'staff', 'admin'] as const;
+
+router.use(qrestoRateLimiter);
 
 // --- Auth ---
 router.post('/auth/login', authRateLimiter, validateQrestoBody(qrestoLoginSchema), handled((req, res) => authController.login(req, res)));
@@ -191,6 +193,16 @@ router.get(
   qrestoAuthenticate,
   requireQrestoRole(...STAFF_ROLES),
   handled((req, res) => orderController.getActiveOrders(req, res))
+);
+// Toutes les commandes des tables actuellement occupées, en un seul appel —
+// remplace un appel par table côté salle (voir StaffRoomPage), qui épuisait
+// vite la limite de requêtes avec plusieurs tables occupées.
+router.get(
+  '/restaurants/:slug/orders',
+  validateQrestoParams(slugParamSchema),
+  qrestoAuthenticate,
+  requireQrestoRole(...STAFF_ROLES),
+  handled((req, res) => orderController.getOrdersForOpenSessions(req, res))
 );
 router.get(
   '/restaurants/:slug/tables/:tableNumber/orders',

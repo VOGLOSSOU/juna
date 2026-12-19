@@ -6,6 +6,7 @@ import paymentService from '@/services/payment.service';
 import feexPayService from '@/services/feexpay.service';
 import qrestoPaymentService from '@/modules/qresto/services/payment.service';
 import qrestoOrderService from '@/modules/qresto/services/order.service';
+import qrestoTableService from '@/modules/qresto/services/table.service';
 import qrestoOrderRepository from '@/modules/qresto/repositories/order.repository';
 import qrestoTableRepository from '@/modules/qresto/repositories/table.repository';
 import qrestoPaymentRepository from '@/modules/qresto/repositories/payment.repository';
@@ -576,5 +577,71 @@ test('une réattribution après la lecture de table est détectée sous verrou a
     expect(await prisma.qrestoPayment.count({ where: { sessionId } })).toBe(1);
   } finally {
     spy.mockRestore();
+  }
+});
+
+test('une commande renvoyée avec le même jeton client n\'est jamais créée deux fois', async () => {
+  const clientRequestId = randomUUID();
+  const input = { items: [{ dishId, quantity: 2 }], clientRequestId };
+
+  const first = await qrestoOrderService.createOrder(restaurantSlug, 1, input);
+  const second = await qrestoOrderService.createOrder(restaurantSlug, 1, input);
+
+  expect(second.id).toBe(first.id);
+  expect(await prisma.qrestoOrder.count({ where: { sessionId, clientRequestId } })).toBe(1);
+});
+
+test('deux reprises concurrentes avec le même jeton client n\'aboutissent jamais à deux commandes', async () => {
+  const clientRequestId = randomUUID();
+  const input = { items: [{ dishId, quantity: 1 }], clientRequestId };
+
+  const [a, b] = await Promise.all([
+    qrestoOrderService.createOrder(restaurantSlug, 1, input),
+    qrestoOrderService.createOrder(restaurantSlug, 1, input),
+  ]);
+
+  expect(a.id).toBe(b.id);
+  expect(await prisma.qrestoOrder.count({ where: { sessionId, clientRequestId } })).toBe(1);
+});
+
+test('la session d\'une table n\'est plus l\'ancienne session payée après libération', async () => {
+  await qrestoPaymentService.markPaidAtCounter(restaurantSlug, 1, { method: 'cash', tipFcfa: 0 });
+  await qrestoTableService.releaseTable(restaurantSlug, 1);
+
+  const active = await qrestoTableService.getActiveSession(restaurantSlug, 1);
+  expect(active).toBeNull();
+});
+
+test('une renumérotation concurrente à une commande ne produit jamais une session désynchronisée de la table', async () => {
+  const table = await prisma.qrestoTable.upsert({
+    where: { restaurantId_tableNumber: { restaurantId, tableNumber: 90 } },
+    update: { status: 'free', activeSessionId: null },
+    create: { restaurantId, tableNumber: 90 },
+  });
+
+  const [renameResult, orderResult] = await Promise.allSettled([
+    qrestoTableService.updateTableNumber(restaurantSlug, table.id, { tableNumber: 91 }),
+    qrestoOrderService.createOrder(restaurantSlug, 90, { items: [{ dishId, quantity: 1 }] }),
+  ]);
+
+  // Jamais les deux à la fois : soit la commande occupe la table avant la
+  // renumérotation (qui doit alors échouer), soit l'inverse (la commande ne
+  // trouve alors plus de table numéro 90).
+  expect(renameResult.status === 'fulfilled' && orderResult.status === 'fulfilled').toBe(false);
+
+  if (orderResult.status === 'fulfilled') {
+    expect(renameResult.status).toBe('rejected');
+    if (renameResult.status === 'rejected') {
+      expect((renameResult.reason as { code?: string }).code).toBe('TABLE_HAS_ACTIVE_SESSION');
+    }
+    const refreshedTable = await prisma.qrestoTable.findUniqueOrThrow({ where: { id: table.id } });
+    expect(refreshedTable.tableNumber).toBe(90);
+    const session = await prisma.qrestoTableSession.findUniqueOrThrow({
+      where: { id: orderResult.value.sessionId },
+    });
+    expect(session.tableNumber).toBe(refreshedTable.tableNumber);
+  } else {
+    expect(renameResult.status).toBe('fulfilled');
+    expect(orderResult.status).toBe('rejected');
   }
 });

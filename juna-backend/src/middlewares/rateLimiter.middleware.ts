@@ -9,11 +9,36 @@ import { sendError } from '@/utils/response.util';
 export const globalRateLimiter = rateLimit({
   // A shared client/IP quota must not block the machine-to-machine callback.
   // Its body is verified against FeexPay's authenticated API in the service.
-  skip: (req) => req.method === 'POST' &&
-    [ `/api/${env.apiVersion}/payments/webhook/feexpay`,
-      `/api/${env.apiVersion}/payments/webhook/feexpay/` ].includes(req.path),
+  // QResto a son propre limiteur, plus généreux (voir qrestoRateLimiter) : son
+  // trafic (tableau de bord temps réel, plusieurs appareils par resto
+  // derrière une même IP/box) ne doit jamais entamer le quota partagé du
+  // reste de l'API Juna Eats, ni l'inverse.
+  skip: (req) =>
+    (req.method === 'POST' &&
+      [
+        `/api/${env.apiVersion}/payments/webhook/feexpay`,
+        `/api/${env.apiVersion}/payments/webhook/feexpay/`,
+      ].includes(req.path)) ||
+    req.path.startsWith(`/api/${env.apiVersion}/qresto/`),
   windowMs: env.rateLimitWindowMs,
   max: env.rateLimitMaxRequests,
+  message: 'Trop de requêtes, veuillez réessayer plus tard',
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: (req, res) => {
+    sendError(res, 'Trop de requêtes, veuillez réessayer plus tard', 429, 'TOO_MANY_REQUESTS');
+  },
+});
+
+/**
+ * Rate limiter dédié à QResto (600 requêtes / 15 minutes par IP) : plusieurs
+ * appareils (salle, cuisine, admin, clients scannant le QR) peuvent partager
+ * la même IP/box dans un restaurant. Monté sur le routeur QResto lui-même,
+ * jamais sur le reste de l'API (voir globalRateLimiter.skip ci-dessus).
+ */
+export const qrestoRateLimiter = rateLimit({
+  windowMs: env.rateLimitWindowMs,
+  max: 600,
   message: 'Trop de requêtes, veuillez réessayer plus tard',
   standardHeaders: true,
   legacyHeaders: false,

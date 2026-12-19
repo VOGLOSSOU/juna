@@ -18,6 +18,10 @@ const orderItemSchema = z.object({
 export const createOrderSchema = z.object({
   items: z.array(orderItemSchema).min(1, 'Votre panier est vide.'),
   kitchenNote: z.string().trim().max(160).optional(),
+  // Jeton généré côté client, réutilisé tel quel lors d'une reprise après
+  // réponse perdue : permet de retrouver la commande déjà créée au lieu
+  // d'en créer une seconde.
+  clientRequestId: z.string().uuid().optional(),
 });
 export type CreateOrderDTO = z.infer<typeof createOrderSchema>;
 
