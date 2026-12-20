@@ -119,7 +119,7 @@ Précisions impératives :
 - **Le client peut annuler librement avant acceptation. Après acceptation, il passe par le support.** Le refus ou une annulation autorisée restitue les crédits une seule fois.
 - Une réclamation de non-réception bloque l'auto-confirmation et le reversement jusqu'à résolution par le support. Les effets de cette résolution doivent être explicites et audités.
 - L'acceptation et l'annulation concurrentes doivent être départagées atomiquement : une commande annulée ne peut plus être acceptée.
-- Sans limite de réponse du restaurant, le cas d'une acceptation après huit heures reste à préciser (§3.10).
+- Sans limite de réponse du restaurant, une acceptation après huit heures est conservée mais exclue de l'auto-confirmation : réception explicite du client ou décision support. Ce garde-fou ne repousse pas l'échéance et n'annule pas la commande (§3.13).
 
 ### 2.4 Argent et reversements
 
@@ -246,7 +246,7 @@ Pour une commande Juna :
 - Ne pas limiter la recherche au jour courant : après un redémarrage, traiter aussi les échéances anciennes encore éligibles.
 - Afficher l'information sur les huit heures avant validation et conserver l'échéance dans les réponses API. Un rappel supplémentaire peut être programmé ; son délai exact reste à confirmer.
 - Une réclamation bloque l'automatisme et la sélection pour versement tant que son traitement le requiert. Sa résolution doit avoir un effet explicite et auditable, pas une auto-validation silencieuse au moment de sa fermeture.
-- Reste à définir le cas d'une acceptation du restaurant après l'échéance initiale (§3.10).
+- Acceptation après l'échéance initiale : garde-fou manuel implémenté, sans réception automatique immédiate (§3.13).
 
 ### 3.6 Reversement piloté par l'admin (première version)
 
@@ -317,9 +317,9 @@ Les décisions confirmées en section 2 ne sont pas à redemander. En particulie
 
 **Précisions encore nécessaires** :
 
-1. **Acceptation après huit heures** : aucune expiration automatique de la demande n'est souhaitée. Si le restaurant accepte très tard, il faut décider comment éviter de déclarer instantanément reçu un repas qui vient seulement d'être accepté. Ne pas déplacer silencieusement l'échéance de huit heures vers `acceptedAt` ; proposer une règle explicite au fondateur.
+1. **Acceptation après huit heures** : le garde-fou conservateur de la première version est implémenté (§3.13) : commande acceptée mais réception uniquement explicite, sans nouvelle échéance automatique. Une éventuelle autre politique commerciale pourra être décidée plus tard.
 2. **Changement de composition** : la hausse de prix est tranchée (prix actuel pour la nouvelle commande). Le retrait d'un jus/dessert promis dans un pass déjà vendu reste distinct : décider information du client, remplacement ou traitement support. Les commandes déjà passées restent figées.
-3. **Résolution d'une réclamation** : le support bloque l'auto-confirmation et le reversement jusqu'à résolution ; il faut des actions explicites de confirmation de réception ou d'annulation/restitution, avec permissions et audit. Ne pas déduire la réception de la seule fermeture du ticket.
+3. **Résolution d'une réclamation** : actions explicites implémentées pour la première version (§3.13) : clôture sans changement de commande, réception confirmée par le support ou annulation avant réception avec restitution. Aucun remboursement automatique d'un repas déjà reçu ou reversé n'est ajouté.
 
 **Paramètres techniques/fonctionnels proposés mais pas encore validés** :
 
@@ -352,3 +352,30 @@ Le partage éventuel d'un même plat entre plusieurs offres peut être pris en c
 - Le même jeton et la même intention renvoient la commande existante, même après suppression du plat. Le même jeton avec une intention différente renvoie `JUNA_ORDER_REQUEST_CONFLICT`, y compris lors de courses entre deux pass.
 - Les commandes Juna existantes sont rétroremplies lorsque leurs identifiants et leur quantité sont encore disponibles. Si le plat avait déjà été supprimé avant la migration, ne pas deviner son identité : un rejeu exige une vérification explicite (`JUNA_ORDER_REQUEST_UNVERIFIABLE`) et ne réserve aucun crédit supplémentaire.
 - Cette évolution nécessite l'exécution de la migration SQL, notamment pour créer la séquence ; une simple génération du client Prisma ne suffit pas.
+
+
+### 3.13 Réception, réclamations et sécurité du cron
+
+**Acceptation tardive** : le restaurant peut toujours accepter une commande restée en attente ; il n'existe pas d'annulation automatique faute de réponse. Si `acceptedAt > autoConfirmAt`, le système pose un blocage d'auto-confirmation et laisse la réception au client ou au support. Il ne déclare pas le repas reçu immédiatement et ne déplace pas les huit heures vers l'acceptation. Les vraies commandes anciennes acceptées avant leur échéance restent rattrapables après redémarrage.
+
+**Parcours de réclamation API** (premier périmètre : commandes Juna) :
+- `POST /api/v1/tickets` authentifié : `orderId`, `category`, `subject`, `description`. Seul le client propriétaire peut ouvrir une réclamation sur sa commande Juna non annulée, y compris après réception pour signaler un incident. Une réclamation après un versement réussi ne rappelle pas automatiquement l'argent déjà envoyé.
+- `GET /api/v1/tickets/me` : tickets du client ; `GET /api/v1/tickets/:id` : propriétaire ou admin uniquement, avec messages d'audit des décisions.
+- `GET /api/v1/tickets/admin` : liste admin, filtrable par statut. Les listes acceptent `page` et `limit` (20 par défaut, 100 maximum).
+- `POST /api/v1/tickets/:id/resolve` : admin ou super-admin, avec `action` et `note` explicite. Le client ne peut pas décider de sa propre restitution après acceptation.
+
+**Décisions support** :
+- `NO_ORDER_CHANGE` : ferme le ticket sans déclarer le repas reçu, sans rendre les crédits et sans libérer les blocages automatiques/financiers. Le client peut ensuite confirmer explicitement une réception non encore confirmée ; l'admin peut aussi enregistrer une décision finale ultérieure.
+- `CONFIRM_RECEIVED` : confirme explicitement la réception (`SUPPORT`) et libère le blocage financier si aucun autre ticket actif ne bloque la commande. Si la réception existait déjà avant la réclamation, sa date/source d'origine restent inchangées ; la décision de maintien est auditée et libère le blocage.
+- `CANCEL_ORDER` : annule une commande non encore reçue, en attente ou acceptée, et restitue la réservation réelle une seule fois. Refus si la commande est déjà reçue ou rattachée à un versement. Ces cas financiers demandent une procédure de contrôle distincte, pas un remboursement automatique.
+- Les décisions et leurs notes sont enregistrées avec l'admin, la date et un message d'audit. Un rejeu identique n'ajoute ni restitution ni message. Une décision finale ne peut pas être remplacée par une décision contradictoire.
+
+**Blocages durables et transactions** :
+- L'ouverture d'une réclamation pose `junaAutoConfirmBlockedAt` et `junaPayoutBlockedAt`. Fermer un ticket ne supprime pas ces marqueurs.
+- Le client ne peut pas confirmer une réception tant qu'un ticket `OPEN`, `IN_PROGRESS` ou `ESCALATED` demeure ouvert. Après clôture, sa première confirmation explicite peut terminer le repas et libérer le blocage financier. Le simple rejeu d'une réception antérieure à une nouvelle réclamation ne libère pas ce nouveau blocage.
+- Création de ticket, décisions support, réception, annulation et cron prennent tous le verrou de la commande avant les mutations. Les futures actions de versement doivent utiliser ce même ordre de verrouillage.
+- Le futur service de lots ne doit sélectionner/valider que des commandes reçues avec `junaPayoutBlockedAt = null` et sans réclamation active, y compris lors de l'envoi/confirmation manuelle d'un lot déjà préparé. Cette vérification ne peut pas rester limitée à la création du lot.
+
+**Sélection du cron** : exclure les blocages, les acceptations tardives et tout historique de ticket dès la requête, avant `take`. Trier par échéance puis ID et revérifier sous verrou. Ainsi, 100 tickets bloqués n'occupent pas indéfiniment les 100 places du lot. L'historique de ticket protège aussi les anciennes lignes insérées avant le nouveau parcours API.
+
+La migration `20261221010000_juna_receipt_and_claim_holds` pose les blocages conservateurs sur les anciennes acceptations tardives et les commandes Juna ayant un historique de support, sans modifier le cycle des abonnements. Les écrans clients et admin devront ensuite être branchés à ces routes ; cette livraison reste backend uniquement. Le pilotage des lots de versement reste la prochaine étape.

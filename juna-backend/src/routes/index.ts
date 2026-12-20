@@ -17,7 +17,7 @@ import subscriptionProposalRoutes from './subscription-proposal.routes';
 import junaRoutes from './juna.routes';
 // Import des autres routes ici plus tard
 // import proposalRoutes from './proposal.routes';
-// import ticketRoutes from './ticket.routes';
+import ticketRoutes from './ticket.routes';
 import notificationRoutes from './notification.routes';
 // import referralRoutes from './referral.routes';
 import qrestoRoutes from '@/modules/qresto/routes';
@@ -44,7 +44,7 @@ router.use('/juna', junaRoutes);
 
 // Plus tard, ajouter les autres routes
 // router.use('/proposals', proposalRoutes);
-// router.use('/tickets', ticketRoutes);
+router.use('/tickets', ticketRoutes);
 router.use('/notifications', notificationRoutes);
 // router.use('/referrals', referralRoutes);
 

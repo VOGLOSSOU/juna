@@ -474,6 +474,10 @@ model Order {
   autoConfirmAt       DateTime?
   receivedConfirmedAt DateTime?
   // 'CLIENT' | 'AUTOMATIC' | 'SUPPORT' — qui a déclenché la confirmation de réception.
+  // Durable holds: closing a ticket alone must not release automatic receipt or money.
+  junaAutoConfirmBlockedAt DateTime?
+  junaAutoConfirmBlockReason String?
+  junaPayoutBlockedAt DateTime?
   receivedConfirmedBy String?
 
   // Relations
@@ -498,6 +502,7 @@ model Order {
   @@index([junaProviderIdSnapshot])
   @@index([junaPurchaseId])
   @@index([status, autoConfirmAt])
+  @@index([junaAutoConfirmBlockedAt, autoConfirmAt])
   @@map("orders")
 }
 
@@ -887,6 +892,9 @@ model SupportTicket {
   status      TicketStatus   @default(OPEN)
   priority    TicketPriority @default(MEDIUM)
   assignedTo  String?        @db.Uuid
+  resolution String?
+  resolutionNote String? @db.Text
+  resolvedBy String? @db.Uuid
   resolvedAt  DateTime?
   createdAt   DateTime       @default(now())
   updatedAt   DateTime       @updatedAt
@@ -896,6 +904,7 @@ model SupportTicket {
   order    Order?          @relation(fields: [orderId], references: [id])
   messages TicketMessage[]
 
+  @@index([orderId, status])
   @@index([userId])
   @@index([status])
   @@index([category])

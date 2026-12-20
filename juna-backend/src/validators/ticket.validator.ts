@@ -1,0 +1,21 @@
+import { z } from 'zod';
+
+export const ticketIdParams = z.object({ id: z.string().uuid() });
+export const createTicketSchema = z.object({
+  orderId: z.string().uuid(),
+  category: z.enum(['PAYMENT', 'DELIVERY', 'QUALITY', 'TECHNICAL', 'ACCOUNT', 'OTHER']),
+  subject: z.string().trim().min(3).max(150),
+  description: z.string().trim().min(3).max(4000),
+}).strict();
+export const resolveTicketSchema = z.object({
+  action: z.enum(['NO_ORDER_CHANGE', 'CONFIRM_RECEIVED', 'CANCEL_ORDER']),
+  note: z.string().trim().min(3).max(2000),
+}).strict();
+export const ticketListQuery = z.object({
+  page: z.coerce.number().int().min(1).max(21474836).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+  status: z.enum(['OPEN', 'IN_PROGRESS', 'RESOLVED', 'CLOSED', 'ESCALATED']).optional(),
+}).strict();
+export type CreateJunaTicketDTO = z.infer<typeof createTicketSchema>;
+export type ResolveJunaTicketDTO = z.infer<typeof resolveTicketSchema>;
+export type TicketListDTO = z.infer<typeof ticketListQuery>;

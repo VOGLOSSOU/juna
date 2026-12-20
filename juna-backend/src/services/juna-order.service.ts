@@ -2,6 +2,7 @@ import { Prisma, OrderStatus } from '@prisma/client';
 import prisma from '@/config/database';
 import orderRepository from '@/repositories/order.repository';
 import { lockPaymentOrder } from '@/utils/payment-lock.util';
+import { completeJunaReceipt } from '@/utils/juna-receipt.util';
 import { restoreReservedCreditsOnce } from '@/utils/juna-credit.util';
 import { buildJunaOrderMealSnapshot } from '@/utils/juna-order-snapshot.util';
 import { NotFoundError, ForbiddenError, ConflictError, ValidationError } from '@/utils/errors.util';
@@ -181,7 +182,13 @@ export class JunaOrderService {
       if (order.status !== OrderStatus.PENDING) {
         throw new ConflictError('Cette commande ne peut plus être acceptée.', 'ORDER_CANNOT_BE_ACCEPTED');
       }
-      return tx.order.update({ where: { id: orderId }, data: { status: OrderStatus.ACCEPTED, acceptedAt: new Date() } });
+      const acceptedAt = new Date();
+      const late = !order.autoConfirmAt || acceptedAt > order.autoConfirmAt;
+      return tx.order.update({ where: { id: orderId }, data: {
+        status: OrderStatus.ACCEPTED, acceptedAt,
+        ...(late ? { junaAutoConfirmBlockedAt: order.junaAutoConfirmBlockedAt ?? acceptedAt,
+          junaAutoConfirmBlockReason: order.junaAutoConfirmBlockReason ?? 'LATE_ACCEPTANCE' } : {}),
+      } });
     });
   }
 
@@ -219,15 +226,7 @@ export class JunaOrderService {
       if (await this.hasBlockingClaim(tx, orderId)) {
         throw new ConflictError('Une réclamation est ouverte sur cette commande : contactez le support.', 'JUNA_ORDER_CLAIM_BLOCKING');
       }
-      return tx.order.update({
-        where: { id: orderId },
-        data: {
-          status: OrderStatus.COMPLETED,
-          completedAt: new Date(),
-          receivedConfirmedAt: new Date(),
-          receivedConfirmedBy: 'CLIENT',
-        },
-      });
+      return completeJunaReceipt(tx, order, 'CLIENT');
     });
   }
 
@@ -247,8 +246,14 @@ export class JunaOrderService {
         status: OrderStatus.ACCEPTED,
         autoConfirmAt: { lte: new Date() },
         receivedConfirmedAt: null,
+        junaAutoConfirmBlockedAt: null,
+        junaPayoutBlockedAt: null,
+        acceptedAt: { not: null, lte: prisma.order.fields.autoConfirmAt },
+        // A claim history requires an explicit client/support decision, even if closed.
+        tickets: { none: {} },
       },
-      take: limit,
+      orderBy: [{ autoConfirmAt: 'asc' }, { id: 'asc' }],
+      take: Math.max(1, Math.min(1000, Math.trunc(limit) || 100)),
     });
     for (const order of due) {
       try {
@@ -268,6 +273,11 @@ export class JunaOrderService {
       const order = await tx.order.findUnique({ where: { id: orderId } });
       if (
         !order ||
+        !order.junaPurchaseId ||
+        order.junaAutoConfirmBlockedAt ||
+        order.junaPayoutBlockedAt ||
+        !order.acceptedAt ||
+        (order.autoConfirmAt && order.acceptedAt > order.autoConfirmAt) ||
         order.status !== OrderStatus.ACCEPTED ||
         order.receivedConfirmedAt ||
         !order.autoConfirmAt ||
@@ -275,16 +285,9 @@ export class JunaOrderService {
       ) {
         return null;
       }
-      if (await this.hasBlockingClaim(tx, orderId)) return null;
-      return tx.order.update({
-        where: { id: orderId },
-        data: {
-          status: OrderStatus.COMPLETED,
-          completedAt: new Date(),
-          receivedConfirmedAt: new Date(),
-          receivedConfirmedBy: 'AUTOMATIC',
-        },
-      });
+      // Also protects legacy tickets inserted before the support API existed.
+      if (await tx.supportTicket.count({ where: { orderId } })) return null;
+      return completeJunaReceipt(tx, order, 'AUTOMATIC');
     });
   }
 
