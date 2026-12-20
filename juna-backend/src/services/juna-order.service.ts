@@ -17,13 +17,56 @@ export async function lockJunaPurchase(tx: Prisma.TransactionClient, id: string)
   return purchase;
 }
 
+// Un même jeton client rejoué avec un contenu différent (plat, quantité, pass,
+// mode de réception...) n'est jamais une reprise légitime : le signaler plutôt
+// que de retourner silencieusement l'ancienne commande.
+function assertSameOrderIntent(order: { junaPurchaseId: string | null; mealId: string | null; junaQuantity: number | null;
+  deliveryMethod: string; deliveryAddress: string | null; deliveryCity: string | null; pickupLocation: string | null },
+  data: CreateJunaOrderDTO) {
+  const matches =
+    order.junaPurchaseId === data.junaPurchaseId &&
+    order.mealId === data.mealId &&
+    order.junaQuantity === data.quantity &&
+    order.deliveryMethod === data.deliveryMethod &&
+    (order.deliveryAddress ?? null) === (data.deliveryAddress ?? null) &&
+    (order.deliveryCity ?? null) === (data.deliveryCity ?? null) &&
+    (order.pickupLocation ?? null) === (data.pickupLocation ?? null);
+  if (!matches) {
+    throw new ConflictError('Ce jeton de requête correspond à une commande différente.', 'JUNA_ORDER_REQUEST_CONFLICT');
+  }
+}
+
 export class JunaOrderService {
   async create(userId: string, data: CreateJunaOrderDTO) {
     const existing = await prisma.order.findUnique({
       where: { userId_junaClientRequestId: { userId, junaClientRequestId: data.clientRequestId } },
     });
-    if (existing) return existing;
+    if (existing) {
+      assertSameOrderIntent(existing, data);
+      return existing;
+    }
 
+    for (let attempt = 0; attempt < 8; attempt++) {
+      try {
+        return await this.createOnce(userId, data);
+      } catch (error) {
+        if (
+          error instanceof Prisma.PrismaClientKnownRequestError &&
+          error.code === 'P2002' &&
+          (Array.isArray(error.meta?.target) ? (error.meta.target as string[]) : []).includes('orderNumber')
+        ) {
+          // Un peu d'aléa : deux tentatives concurrentes retentant en lockstep
+          // sans cela peuvent se recroiser indéfiniment sur le même numéro.
+          await new Promise((resolve) => setTimeout(resolve, 5 + Math.random() * 25));
+          continue;
+        }
+        throw error;
+      }
+    }
+    throw new ConflictError('Impossible de générer un numéro de commande, réessayez.', 'ORDER_NUMBER_CONFLICT');
+  }
+
+  private async createOnce(userId: string, data: CreateJunaOrderDTO) {
     return prisma.$transaction(async (tx) => {
       const purchase = await lockJunaPurchase(tx, data.junaPurchaseId);
       if (purchase.userId !== userId) throw new ForbiddenError('Accès refusé', 'FORBIDDEN');
@@ -32,7 +75,10 @@ export class JunaOrderService {
       const retry = await tx.order.findUnique({
         where: { userId_junaClientRequestId: { userId, junaClientRequestId: data.clientRequestId } },
       });
-      if (retry) return retry;
+      if (retry) {
+        assertSameOrderIntent(retry, data);
+        return retry;
+      }
 
       if (purchase.expiresAt <= new Date()) {
         throw new ValidationError('Ce pass Juna a expiré.', 'JUNA_PURCHASE_EXPIRED');
@@ -64,7 +110,7 @@ export class JunaOrderService {
       const amount = snapshot.mealUnitPriceSnapshot * data.quantity;
       const providerAmount = amount - commission;
 
-      const orderNumber = await orderRepository.getNextOrderNumber();
+      const orderNumber = await orderRepository.getNextOrderNumber(tx);
       const now = new Date();
       const order = await tx.order.create({
         data: {

@@ -335,8 +335,11 @@ export class OrderRepository {
   /**
    * Obtenir le prochain numéro de commande
    */
-  async getNextOrderNumber(): Promise<string> {
-    const count = await prisma.order.count();
+  // Un appelant qui doit retenter sur collision de orderNumber (voir
+  // juna-order.service.ts) doit lire le compte depuis sa propre transaction,
+  // jamais depuis le client global, pour rester cohérent entre tentatives.
+  async getNextOrderNumber(client: Prisma.TransactionClient | typeof prisma = prisma): Promise<string> {
+    const count = await client.order.count();
     const year = new Date().getFullYear();
     const month = String(new Date().getMonth() + 1).padStart(2, '0');
     return `ORD-${year}${month}-${String(count + 1).padStart(5, '0')}`;

@@ -4,6 +4,7 @@ import junaOfferService from '@/services/juna-offer.service';
 import checkoutService from '@/services/juna-checkout.service';
 import junaOrderService from '@/services/juna-order.service';
 import orderService from '@/services/order.service';
+import orderRepository from '@/repositories/order.repository';
 
 let providerUserId: string, providerId: string, otherProviderUserId: string, otherProviderId: string;
 let clientUserId: string, countryId: string, cityId: string, mealId: string, otherMealId: string, outsideMealId: string;
@@ -203,4 +204,56 @@ test('les commandes d\'un restaurant n\'incluent jamais celles d\'un autre resta
   expect(mine.some((o) => o.id === order.id)).toBe(true);
   const others = await junaOrderService.listForProvider(otherProviderUserId);
   expect(others.some((o) => o.id === order.id)).toBe(false);
+});
+
+test('orderService.getById isole la commande au propriétaire, au restaurant concerné ou à un admin', async () => {
+  const purchase = await makePurchase(clientUserId);
+  const order = await junaOrderService.create(clientUserId, orderInput({ junaPurchaseId: purchase.id }));
+  await expect(orderService.getById(order.id, clientUserId, 'USER', null)).resolves.toMatchObject({ id: order.id });
+  await expect(orderService.getById(order.id, randomUUID(), 'PROVIDER', providerId)).resolves.toMatchObject({ id: order.id });
+  await expect(orderService.getById(order.id, randomUUID(), 'ADMIN', null)).resolves.toMatchObject({ id: order.id });
+  await expect(orderService.getById(order.id, randomUUID(), 'USER', null)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  await expect(orderService.getById(order.id, randomUUID(), 'PROVIDER', otherProviderId)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+});
+
+test('un jeton client rejoué avec un contenu différent est signalé, jamais traité comme la même commande', async () => {
+  const purchase = await makePurchase(clientUserId);
+  const clientRequestId = randomUUID();
+  const first = await junaOrderService.create(clientUserId, orderInput({ junaPurchaseId: purchase.id, clientRequestId, quantity: 1 }));
+  await expect(
+    junaOrderService.create(clientUserId, orderInput({ junaPurchaseId: purchase.id, clientRequestId, quantity: 2 }))
+  ).rejects.toMatchObject({ code: 'JUNA_ORDER_REQUEST_CONFLICT' });
+  await expect(
+    junaOrderService.create(clientUserId, orderInput({ junaPurchaseId: purchase.id, clientRequestId, mealId: otherMealId }))
+  ).rejects.toMatchObject({ code: 'JUNA_ORDER_REQUEST_CONFLICT' });
+  // La commande d'origine et le solde ne doivent jamais être affectés par la reprise rejetée.
+  expect((await prisma.order.findUniqueOrThrow({ where: { id: first.id } })).junaQuantity).toBe(1);
+  expect((await prisma.junaPurchase.findUniqueOrThrow({ where: { id: purchase.id } })).mealsRemaining).toBe(9);
+});
+
+test('une collision de numéro de commande est absorbée par une nouvelle tentative, jamais par un échec visible', async () => {
+  const purchase = await makePurchase(clientUserId);
+  const collidingNumber = `ORD-COLLIDE-${randomUUID()}`;
+  await prisma.order.create({ data: { userId: clientUserId, orderNumber: collidingNumber, amount: 1, deliveryMethod: 'PICKUP', status: 'CANCELLED' } });
+  const spy = jest.spyOn(orderRepository, 'getNextOrderNumber').mockResolvedValueOnce(collidingNumber);
+  try {
+    const order = await junaOrderService.create(clientUserId, orderInput({ junaPurchaseId: purchase.id }));
+    expect(order.orderNumber).not.toBe(collidingNumber);
+    expect((await prisma.junaPurchase.findUniqueOrThrow({ where: { id: purchase.id } })).mealsRemaining).toBe(9);
+  } finally {
+    spy.mockRestore();
+    await prisma.order.deleteMany({ where: { orderNumber: collidingNumber } });
+  }
+});
+
+test('deux commandes concurrentes sur des pass différents n\'échouent jamais sur le même numéro', async () => {
+  const purchaseA = await makePurchase(clientUserId);
+  const purchaseB = await makePurchase(clientUserId);
+  const results = await Promise.allSettled([
+    junaOrderService.create(clientUserId, orderInput({ junaPurchaseId: purchaseA.id })),
+    junaOrderService.create(clientUserId, orderInput({ junaPurchaseId: purchaseB.id })),
+  ]);
+  expect(results.every((r) => r.status === 'fulfilled')).toBe(true);
+  const [a, b] = results as PromiseFulfilledResult<Awaited<ReturnType<typeof junaOrderService.create>>>[];
+  expect(a.value.orderNumber).not.toBe(b.value.orderNumber);
 });

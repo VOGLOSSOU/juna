@@ -16,6 +16,8 @@ import paymentRoutes from '@/routes/payment.routes';
 import { errorHandler } from '@/middlewares/error.middleware';
 import { generateAccessToken } from '@/utils/jwt.util';
 import { initiateDepositSchema } from '@/validators/payment.validator';
+import junaOfferService from '@/services/juna-offer.service';
+import checkoutService from '@/services/juna-checkout.service';
 
 jest.mock('@/services/feexpay.service', () => ({
   ...jest.requireActual('@/services/feexpay.service'),
@@ -49,6 +51,7 @@ let subscriptionId: string;
 let cityId: string;
 let countryId: string;
 let orderId: string;
+let junaPaymentIsolationOfferId: string | undefined;
 const payload = () => ({ orderId, phoneNumber: '+229 01 66 00 00 00', provider: 'MTN' });
 const auth = (id = userId) => ({
   Authorization: `Bearer ${generateAccessToken({ userId: id, email: `${id}@test.local`, role: 'USER' })}`,
@@ -146,6 +149,12 @@ beforeEach(async () => {
 });
 afterAll(async () => {
   await prisma.order.deleteMany({ where: { userId: { in: [userId, otherId] } } });
+  if (junaPaymentIsolationOfferId) {
+    await prisma.junaPurchase.deleteMany({ where: { offerId: junaPaymentIsolationOfferId } });
+    await prisma.junaCheckout.deleteMany({ where: { offerId: junaPaymentIsolationOfferId } });
+    await prisma.junaOfferItem.deleteMany({ where: { offerId: junaPaymentIsolationOfferId } });
+    await prisma.junaOffer.delete({ where: { id: junaPaymentIsolationOfferId } });
+  }
   await prisma.subscription.deleteMany({ where: { providerId } });
   await prisma.provider.delete({ where: { id: providerId } });
   await prisma.city.delete({ where: { id: cityId } });
@@ -458,6 +467,28 @@ test('cancellation is blocked while processing or paid', async () => {
   expect((await prisma.order.findUniqueOrThrow({ where: { id: orderId } })).status).toBe(
     'CONFIRMED'
   );
+});
+
+test('un paiement FeexPay ne peut jamais être initié pour une commande Juna (crédits déjà réservés)', async () => {
+  const meal = await prisma.meal.create({ data: { providerId, name: `Plat Juna ${randomUUID().slice(0, 8)}`, description: 'Test', price: 2000, mealType: 'LUNCH', imageUrl: 'https://example.invalid/m.jpg' } });
+  const offer = await junaOfferService.create({ name: `Juna Payment Isolation ${randomUUID().slice(0, 8)}`, price: 6000, mealsIncluded: 6, mealType: 'LUNCH', validityDays: 21, bonusMeals: 0, isActive: false });
+  junaPaymentIsolationOfferId = offer.id;
+  await junaOfferService.addItem(offer.id, meal.id);
+  await junaOfferService.update(offer.id, { isActive: true });
+  const checkout = await checkoutService.prepare(userId, offer.id, randomUUID());
+  const now = new Date();
+  const purchase = await prisma.junaPurchase.create({ data: { userId, offerId: offer.id, checkoutId: checkout.id, mealsTotal: 6, mealsRemaining: 6, purchasedAt: now, expiresAt: new Date(now.getTime() + 86400000) } });
+  const junaOrder = await prisma.order.create({ data: {
+    userId, junaPurchaseId: purchase.id, mealId: meal.id, orderNumber: `JUNA-ISO-${randomUUID()}`,
+    amount: 2000, providerAmount: 1900, junaCommissionAmount: 100, deliveryMethod: 'PICKUP',
+    junaClientRequestId: randomUUID(), status: 'PENDING',
+  } });
+
+  await expect(
+    paymentService.initiateDeposit(userId, { orderId: junaOrder.id, phoneNumber: '+229 01 66 00 00 00', provider: 'MTN' })
+  ).rejects.toMatchObject({ code: 'ORDER_NOT_FOUND' });
+  expect(gateway.requestToPay).not.toHaveBeenCalled();
+  expect(await prisma.payment.findUnique({ where: { orderId: junaOrder.id } })).toBeNull();
 });
 
 test('payment uses one integer amount for gateway, ledger and order', async () => {

@@ -80,6 +80,10 @@ export class PaymentService {
       await lockPaymentOrder(tx, orderId);
       const order = await tx.order.findUnique({ where: { id: orderId } });
       if (!order) throw new NotFoundError('Commande introuvable', ERROR_CODES.ORDER_NOT_FOUND);
+      // Ce service ne gère que le paiement d'une commande d'abonnement — une
+      // commande Juna a déjà ses crédits réservés via son pass, jamais de
+      // second paiement FeexPay ici.
+      if (!order.subscriptionId) throw new NotFoundError('Commande introuvable', ERROR_CODES.ORDER_NOT_FOUND);
       if (order.userId !== userId) throw new ForbiddenError('Accès refusé', ERROR_CODES.FORBIDDEN);
       if (order.status !== OrderStatus.PENDING) {
         throw new ConflictError(

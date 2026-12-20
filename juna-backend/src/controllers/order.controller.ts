@@ -35,7 +35,8 @@ export class OrderController {
   async getById(req: Request, res: Response, next: NextFunction) {
     try {
       const { id } = req.params;
-      const order = await orderService.getById(id);
+      const { id: userId, role, providerId } = (req as any).user;
+      const order = await orderService.getById(id, userId, role, providerId);
       sendSuccess(res, SUCCESS_MESSAGES.ORDER_FETCHED, order);
     } catch (error) {
       next(error);

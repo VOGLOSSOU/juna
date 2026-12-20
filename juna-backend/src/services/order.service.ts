@@ -142,10 +142,19 @@ export class OrderService {
   /**
    * Obtenir une commande par ID
    */
-  async getById(id: string) {
+  async getById(id: string, userId: string, userRole: string, providerId?: string | null) {
     const order = await orderRepository.findByIdWithRelations(id);
     if (!order) {
       throw new NotFoundError('Commande introuvable', ERROR_CODES.ORDER_NOT_FOUND);
+    }
+    const isAdmin = userRole === 'ADMIN' || userRole === 'SUPER_ADMIN';
+    const isOwner = order.userId === userId;
+    const isOwningProvider =
+      !!providerId &&
+      ((order.subscription && order.subscription.provider.id === providerId) ||
+        order.junaProviderIdSnapshot === providerId);
+    if (!isAdmin && !isOwner && !isOwningProvider) {
+      throw new ForbiddenError("Vous n'êtes pas autorisé à consulter cette commande", ERROR_CODES.FORBIDDEN);
     }
 
     // Une commande Juna n'a pas de subscription — ses propres champs
