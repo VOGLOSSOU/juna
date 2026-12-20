@@ -1,0 +1,206 @@
+import { randomUUID } from 'crypto';
+import prisma from '@/config/database';
+import junaOfferService from '@/services/juna-offer.service';
+import checkoutService from '@/services/juna-checkout.service';
+import junaOrderService from '@/services/juna-order.service';
+import orderService from '@/services/order.service';
+
+let providerUserId: string, providerId: string, otherProviderUserId: string, otherProviderId: string;
+let clientUserId: string, countryId: string, cityId: string, mealId: string, otherMealId: string, outsideMealId: string;
+let offerId: string;
+
+async function makePurchase(userId: string, mealsRemaining = 10) {
+  const checkout = await checkoutService.prepare(userId, offerId, randomUUID());
+  const now = new Date();
+  return prisma.junaPurchase.create({
+    data: {
+      userId,
+      offerId,
+      checkoutId: checkout.id,
+      mealsTotal: mealsRemaining,
+      mealsRemaining,
+      purchasedAt: now,
+      expiresAt: new Date(now.getTime() + 21 * 86400000),
+    },
+  });
+}
+
+function orderInput(overrides: Partial<{
+  clientRequestId: string; quantity: number; junaPurchaseId: string; mealId: string; deliveryMethod: 'DELIVERY' | 'PICKUP';
+}> = {}) {
+  return {
+    clientRequestId: randomUUID(),
+    quantity: 1,
+    junaPurchaseId: '',
+    mealId,
+    deliveryMethod: 'PICKUP' as const,
+    ...overrides,
+  };
+}
+
+beforeAll(async () => {
+  providerUserId = randomUUID();
+  otherProviderUserId = randomUUID();
+  clientUserId = randomUUID();
+  await prisma.user.createMany({
+    data: [providerUserId, otherProviderUserId, clientUserId].map((id) => ({
+      id, email: `${id}@test.local`, name: 'Juna Order Test', password: 'unused', isVerified: true,
+    })),
+  });
+  countryId = (await prisma.country.create({ data: { code: randomUUID().slice(0, 8), translations: { fr: 'Test' } } })).id;
+  cityId = (await prisma.city.create({ data: { countryId, name: 'Test' } })).id;
+  providerId = (
+    await prisma.provider.create({
+      data: {
+        userId: providerUserId, businessName: 'Resto Order Test', businessAddress: 'Test', cityId,
+        logo: 'https://example.invalid/a.jpg', status: 'APPROVED', acceptsDelivery: true, acceptsPickup: true,
+      },
+    })
+  ).id;
+  otherProviderId = (
+    await prisma.provider.create({
+      data: {
+        userId: otherProviderUserId, businessName: 'Autre Resto', businessAddress: 'Test', cityId,
+        logo: 'https://example.invalid/b.jpg', status: 'APPROVED', acceptsDelivery: true, acceptsPickup: true,
+      },
+    })
+  ).id;
+  mealId = (await prisma.meal.create({ data: { providerId, name: 'Riz au gras', description: 'Riz, viande', price: 2000, mealType: 'LUNCH', imageUrl: 'https://example.invalid/riz.jpg' } })).id;
+  otherMealId = (await prisma.meal.create({ data: { providerId, name: 'Poulet braisé', description: 'Poulet', price: 2500, mealType: 'LUNCH', imageUrl: 'https://example.invalid/p.jpg' } })).id;
+  outsideMealId = (await prisma.meal.create({ data: { providerId: otherProviderId, name: 'Plat hors pass', description: 'Non inclus', price: 1500, mealType: 'LUNCH', imageUrl: 'https://example.invalid/o.jpg' } })).id;
+
+  const offer = await junaOfferService.create({ name: `Juna Order Test ${randomUUID().slice(0, 8)}`, price: 6000, mealsIncluded: 10, mealType: 'LUNCH', validityDays: 21, bonusMeals: 0, isActive: false });
+  await junaOfferService.addItem(offer.id, mealId);
+  await junaOfferService.update(offer.id, { isActive: true });
+  offerId = offer.id;
+});
+
+afterAll(async () => {
+  await prisma.junaCreditMovement.deleteMany({ where: { purchase: { userId: clientUserId } } });
+  await prisma.order.deleteMany({ where: { userId: clientUserId } });
+  await prisma.junaPurchase.deleteMany({ where: { userId: clientUserId } });
+  await prisma.junaCheckout.deleteMany({ where: { userId: clientUserId } });
+  await prisma.junaOfferItem.deleteMany({ where: { mealId: { in: [mealId, otherMealId] } } });
+  await prisma.junaOffer.deleteMany({ where: { id: offerId } });
+  await prisma.meal.deleteMany({ where: { providerId: { in: [providerId, otherProviderId] } } });
+  await prisma.provider.deleteMany({ where: { id: { in: [providerId, otherProviderId] } } });
+  await prisma.city.delete({ where: { id: cityId } });
+  await prisma.country.delete({ where: { id: countryId } });
+  await prisma.user.deleteMany({ where: { id: { in: [providerUserId, otherProviderUserId, clientUserId] } } });
+  await prisma.$disconnect();
+});
+
+test('crée une commande Juna, réserve le crédit exact et fige le prix restaurant courant', async () => {
+  const purchase = await makePurchase(clientUserId);
+  const order = await junaOrderService.create(clientUserId, orderInput({ junaPurchaseId: purchase.id, quantity: 2 }));
+  expect(order.amount).toBe(4000);
+  expect(order.providerAmount).toBe(3800);
+  expect(order.junaCommissionAmount).toBe(200);
+  expect(order.mealUnitPriceSnapshot).toBe(2000);
+  expect(order.junaQuantity).toBe(2);
+  expect(order.status).toBe('PENDING');
+  expect(order.autoConfirmAt!.getTime() - order.createdAt.getTime()).toBeCloseTo(8 * 3600000, -2);
+
+  const updated = await prisma.junaPurchase.findUniqueOrThrow({ where: { id: purchase.id } });
+  expect(updated.mealsRemaining).toBe(8);
+  const movement = await prisma.junaCreditMovement.findUniqueOrThrow({ where: { orderId_type: { orderId: order.id, type: 'RESERVED' } } });
+  expect(movement.quantity).toBe(2);
+
+  expect(await prisma.payout.findUnique({ where: { orderId: order.id } })).toBeNull();
+});
+
+test('rejouer le même jeton client ne réserve jamais deux fois', async () => {
+  const purchase = await makePurchase(clientUserId);
+  const input = orderInput({ junaPurchaseId: purchase.id });
+  const first = await junaOrderService.create(clientUserId, input);
+  const replay = await junaOrderService.create(clientUserId, input);
+  expect(replay.id).toBe(first.id);
+  expect((await prisma.junaPurchase.findUniqueOrThrow({ where: { id: purchase.id } })).mealsRemaining).toBe(9);
+});
+
+test('refuse une commande sans crédits suffisants', async () => {
+  const purchase = await makePurchase(clientUserId, 1);
+  await expect(junaOrderService.create(clientUserId, orderInput({ junaPurchaseId: purchase.id, quantity: 2 }))).rejects.toMatchObject({ code: 'JUNA_INSUFFICIENT_CREDITS' });
+});
+
+test('refuse un plat qui ne fait pas partie du pass acheté', async () => {
+  const purchase = await makePurchase(clientUserId);
+  await expect(junaOrderService.create(clientUserId, orderInput({ junaPurchaseId: purchase.id, mealId: otherMealId }))).rejects.toMatchObject({ code: 'JUNA_MEAL_NOT_INCLUDED' });
+});
+
+test('refuse un mode de réception que le restaurant ne propose pas', async () => {
+  const purchase = await makePurchase(clientUserId);
+  await prisma.provider.update({ where: { id: providerId }, data: { acceptsDelivery: false } });
+  try {
+    await expect(junaOrderService.create(clientUserId, orderInput({ junaPurchaseId: purchase.id, deliveryMethod: 'DELIVERY' }))).rejects.toMatchObject({ code: 'JUNA_DELIVERY_METHOD_UNAVAILABLE' });
+  } finally {
+    await prisma.provider.update({ where: { id: providerId }, data: { acceptsDelivery: true } });
+  }
+});
+
+test('deux commandes concurrentes sur le dernier crédit : une seule aboutit', async () => {
+  const purchase = await makePurchase(clientUserId, 1);
+  const results = await Promise.allSettled([
+    junaOrderService.create(clientUserId, orderInput({ junaPurchaseId: purchase.id })),
+    junaOrderService.create(clientUserId, orderInput({ junaPurchaseId: purchase.id })),
+  ]);
+  expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+  expect(results.filter((r) => r.status === 'rejected')).toHaveLength(1);
+  expect((await prisma.junaPurchase.findUniqueOrThrow({ where: { id: purchase.id } })).mealsRemaining).toBe(0);
+});
+
+test('acceptation idempotente, puis refus impossible après acceptation', async () => {
+  const purchase = await makePurchase(clientUserId);
+  const order = await junaOrderService.create(clientUserId, orderInput({ junaPurchaseId: purchase.id }));
+  const accepted = await junaOrderService.accept(order.id, providerUserId);
+  expect(accepted.status).toBe('ACCEPTED');
+  const acceptedAgain = await junaOrderService.accept(order.id, providerUserId);
+  expect(acceptedAgain.acceptedAt).toEqual(accepted.acceptedAt);
+  await expect(junaOrderService.refuse(order.id, providerUserId)).rejects.toMatchObject({ code: 'ORDER_CANNOT_BE_REFUSED' });
+  expect((await prisma.junaPurchase.findUniqueOrThrow({ where: { id: purchase.id } })).mealsRemaining).toBe(9);
+});
+
+test('refus avant acceptation restitue le crédit exactement une fois', async () => {
+  const purchase = await makePurchase(clientUserId);
+  const order = await junaOrderService.create(clientUserId, orderInput({ junaPurchaseId: purchase.id }));
+  const refused = await junaOrderService.refuse(order.id, providerUserId, 'Rupture de stock');
+  expect(refused.status).toBe('CANCELLED');
+  expect(refused.cancellationReason).toBe('Rupture de stock');
+  expect((await prisma.junaPurchase.findUniqueOrThrow({ where: { id: purchase.id } })).mealsRemaining).toBe(10);
+  await expect(junaOrderService.refuse(order.id, providerUserId)).rejects.toMatchObject({ code: 'ORDER_CANNOT_BE_REFUSED' });
+  expect((await prisma.junaPurchase.findUniqueOrThrow({ where: { id: purchase.id } })).mealsRemaining).toBe(10);
+});
+
+test('annulation client libre avant acceptation restitue le crédit via la route existante', async () => {
+  const purchase = await makePurchase(clientUserId);
+  const order = await junaOrderService.create(clientUserId, orderInput({ junaPurchaseId: purchase.id }));
+  const cancelled = await orderService.cancel(order.id, clientUserId, 'USER');
+  expect(cancelled.status).toBe('CANCELLED');
+  expect((await prisma.junaPurchase.findUniqueOrThrow({ where: { id: purchase.id } })).mealsRemaining).toBe(10);
+  await expect(orderService.cancel(order.id, clientUserId, 'USER')).rejects.toMatchObject({ code: 'ORDER_CANNOT_BE_CANCELLED' });
+});
+
+test('le client ne peut plus annuler librement une commande déjà acceptée (support requis)', async () => {
+  const purchase = await makePurchase(clientUserId);
+  const order = await junaOrderService.create(clientUserId, orderInput({ junaPurchaseId: purchase.id }));
+  await junaOrderService.accept(order.id, providerUserId);
+  await expect(orderService.cancel(order.id, clientUserId, 'USER')).rejects.toMatchObject({ code: 'ORDER_CANNOT_BE_CANCELLED' });
+  expect((await prisma.junaPurchase.findUniqueOrThrow({ where: { id: purchase.id } })).mealsRemaining).toBe(9);
+});
+
+test('un restaurant ne peut ni voir ni accepter/refuser la commande d\'un autre restaurant', async () => {
+  const purchase = await makePurchase(clientUserId);
+  const order = await junaOrderService.create(clientUserId, orderInput({ junaPurchaseId: purchase.id }));
+  await expect(junaOrderService.accept(order.id, otherProviderUserId)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  await expect(junaOrderService.refuse(order.id, otherProviderUserId)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  await expect(junaOrderService.getById(order.id, randomUUID(), 'PROVIDER')).rejects.toMatchObject({ code: 'FORBIDDEN' });
+});
+
+test('les commandes d\'un restaurant n\'incluent jamais celles d\'un autre restaurant', async () => {
+  const purchase = await makePurchase(clientUserId);
+  const order = await junaOrderService.create(clientUserId, orderInput({ junaPurchaseId: purchase.id }));
+  const mine = await junaOrderService.listForProvider(providerUserId);
+  expect(mine.some((o) => o.id === order.id)).toBe(true);
+  const others = await junaOrderService.listForProvider(otherProviderUserId);
+  expect(others.some((o) => o.id === order.id)).toBe(false);
+});

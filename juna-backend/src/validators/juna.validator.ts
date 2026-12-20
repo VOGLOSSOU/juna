@@ -104,6 +104,11 @@ export const refuseJunaOrderSchema = z
     reason: z.string().trim().max(300).optional(),
   })
   .strict();
+export type RefuseJunaOrderDTO = z.infer<typeof refuseJunaOrderSchema>;
+
+export const junaOrderIdParamSchema = z.object({
+  id: z.string().uuid('ID de commande invalide'),
+});
 
 // --- Lots de versement Juna (admin) ---
 

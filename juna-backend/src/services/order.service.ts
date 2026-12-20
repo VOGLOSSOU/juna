@@ -14,6 +14,7 @@ import prisma from '@/config/database';
 import { lockPaymentOrder } from '@/utils/payment-lock.util';
 import payoutService from '@/services/payout.service';
 import adminEventEmailService from '@/services/admin-event-email.service';
+import { restoreReservedCreditsOnce } from '@/utils/juna-credit.util';
 
 const DURATION_DAYS: Record<SubscriptionDuration, number> = {
   DAY:        1,
@@ -391,23 +392,9 @@ export class OrderService {
       });
       if (order.subscriptionId) {
         await tx.subscription.update({where: {id: order.subscriptionId}, data: {subscriberCount: {decrement: 1}}});
-      } else if (order.junaPurchaseId) {
-        // Commande Juna annulée avant acceptation : restitue le crédit une
-        // seule fois (contrainte unique sur (orderId, type) dans l'ancrage
-        // JunaCreditMovement, qui lève une erreur en cas de double appel).
-        const reservation = await tx.junaCreditMovement.findUnique({
-          where: { orderId_type: { orderId: order.id, type: 'RESERVED' } },
-        });
-        if (!reservation || reservation.purchaseId !== order.junaPurchaseId || reservation.quantity <= 0) {
-          throw new ConflictError('La réservation de crédits doit être vérifiée.', 'JUNA_CREDIT_RESERVATION_MISSING');
-        }
-        await tx.junaCreditMovement.create({
-          data: { purchaseId: order.junaPurchaseId, orderId: order.id, type: 'RESTORED', quantity: reservation.quantity },
-        });
-        await tx.junaPurchase.update({
-          where: { id: order.junaPurchaseId },
-          data: { mealsRemaining: { increment: reservation.quantity } },
-        });
+      } else {
+        // Commande Juna annulée avant acceptation : restitue le crédit réservé une seule fois.
+        await restoreReservedCreditsOnce(tx, order);
       }
       return cancelled;
     });
