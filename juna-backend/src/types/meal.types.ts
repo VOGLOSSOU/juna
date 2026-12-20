@@ -1,6 +1,9 @@
-import { MealType } from '@prisma/client';
+import { MealType, Prisma } from '@prisma/client';
+
+export interface MealIncludedItem { label: string; quantity?: number; }
 
 export interface CreateMealDTO {
+  includedItems?: MealIncludedItem[];
   providerId: string;
   name: string;
   description: string;
@@ -10,6 +13,7 @@ export interface CreateMealDTO {
 }
 
 export interface UpdateMealDTO {
+  includedItems?: MealIncludedItem[] | null;
   name?: string;
   description?: string;
   price?: number;
@@ -32,6 +36,7 @@ export interface MealSortOptions {
 
 // Type pour la réponse avec provider
 export interface MealWithProvider {
+  includedItems: Prisma.JsonValue;
   id: string;
   providerId: string;
   name: string;

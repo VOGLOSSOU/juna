@@ -162,7 +162,7 @@ export class PaymentService {
     // Ce service ne gère que les paiements de commande d'abonnement — un
     // paiement d'achat de pass Juna (orderId vide) a son propre service.
     const orderId = initial.payment.orderId;
-    if (!orderId) throw new Error('Expected a subscription order payment');
+    if (!orderId || initial.payment.junaCheckoutId) throw new Error('Expected a subscription order payment');
     return prisma.$transaction(async (tx) => {
       await lockPaymentOrder(tx, orderId);
       const attempt = await tx.paymentAttempt.findUniqueOrThrow({ where: { id: attemptId } });
@@ -199,7 +199,7 @@ export class PaymentService {
     // Ce service ne gère que les paiements de commande d'abonnement — un
     // paiement d'achat de pass Juna (orderId vide) a son propre service.
     const orderId = initial.payment.orderId;
-    if (!orderId) throw new Error('Expected a subscription order payment');
+    if (!orderId || initial.payment.junaCheckoutId) throw new Error('Expected a subscription order payment');
     const result = await prisma.$transaction(async (tx) => {
       await lockPaymentOrder(tx, orderId);
       const attempt = await tx.paymentAttempt.findUniqueOrThrow({ where: { id: attemptId } });
@@ -397,6 +397,7 @@ export class PaymentService {
     const payment = await paymentRepository.findById(paymentId);
     if (!payment) throw new NotFoundError('Paiement introuvable', ERROR_CODES.RESOURCE_NOT_FOUND);
     if (payment.userId !== userId) throw new ForbiddenError('Accès refusé', ERROR_CODES.FORBIDDEN);
+    if (!payment.orderId || payment.junaCheckoutId) throw new NotFoundError('Paiement d’abonnement introuvable', 'PAYMENT_NOT_FOUND');
     if (payment.gateway === 'FEEXPAY' && isPending(payment.status)) {
       const attempt = await prisma.paymentAttempt.findFirst({
         where: { paymentId, status: { in: pendingStatuses } },
@@ -415,8 +416,8 @@ export class PaymentService {
   async handleWebhook(payload: FeexPayWebhook) {
     // This endpoint accepts no user JWT. The body is a signal, never proof of payment.
     // Re-read the transaction using our merchant credential before modifying data.
-    const known = await prisma.paymentAttempt.findUnique({
-      where: { reference: payload.reference },
+    const known = await prisma.paymentAttempt.findFirst({
+      where: { reference: payload.reference, gateway: 'FEEXPAY', payment: { orderId: { not: null }, junaCheckoutId: null } },
     });
     if (known && !isPending(known.status)) return { received: true };
     // Pre-filter unknown references locally. An untrusted callback is only a
@@ -428,6 +429,7 @@ export class PaymentService {
         ? await prisma.paymentAttempt.findFirst({
             where: {
               gateway: 'FEEXPAY',
+              payment: { orderId: { not: null }, junaCheckoutId: null },
               callbackInfo: hint,
               reference: null,
               status: { in: pendingStatuses },
@@ -456,6 +458,7 @@ export class PaymentService {
       const attempts = await prisma.paymentAttempt.findMany({
         where: {
           gateway: 'FEEXPAY',
+          payment: { orderId: { not: null }, junaCheckoutId: null },
           status: { in: pendingStatuses },
           createdAt: { lte: new Date(Date.now() - 60000) },
           OR: [{ lastCheckedAt: null }, { lastCheckedAt: { lte: new Date(Date.now() - 60000) } }],

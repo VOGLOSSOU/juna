@@ -395,12 +395,18 @@ export class OrderService {
         // Commande Juna annulée avant acceptation : restitue le crédit une
         // seule fois (contrainte unique sur (orderId, type) dans l'ancrage
         // JunaCreditMovement, qui lève une erreur en cas de double appel).
+        const reservation = await tx.junaCreditMovement.findUnique({
+          where: { orderId_type: { orderId: order.id, type: 'RESERVED' } },
+        });
+        if (!reservation || reservation.purchaseId !== order.junaPurchaseId || reservation.quantity <= 0) {
+          throw new ConflictError('La réservation de crédits doit être vérifiée.', 'JUNA_CREDIT_RESERVATION_MISSING');
+        }
         await tx.junaCreditMovement.create({
-          data: { purchaseId: order.junaPurchaseId, orderId: order.id, type: 'RESTORED', quantity: 1 },
+          data: { purchaseId: order.junaPurchaseId, orderId: order.id, type: 'RESTORED', quantity: reservation.quantity },
         });
         await tx.junaPurchase.update({
           where: { id: order.junaPurchaseId },
-          data: { mealsRemaining: { increment: 1 } },
+          data: { mealsRemaining: { increment: reservation.quantity } },
         });
       }
       return cancelled;

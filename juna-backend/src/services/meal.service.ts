@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import mealRepository from '@/repositories/meal.repository';
 import providerRepository from '@/repositories/provider.repository';
 import { ConflictError, NotFoundError, ForbiddenError } from '@/utils/errors.util';
@@ -70,6 +71,7 @@ export class MealService {
       imageUrl: data.imageUrl,
       mealType: data.mealType,
       isActive: true,
+      includedItems: data.includedItems,
     });
 
     if (priceType === 'MULTIPLE' && data.pricings?.length) {
@@ -155,6 +157,7 @@ export class MealService {
       imageUrl: data.imageUrl,
       mealType: data.mealType,
       isActive: data.isActive,
+      includedItems: data.includedItems === null ? Prisma.DbNull : data.includedItems,
       priceGuideline: data.priceGuideline,
       ...priceUpdate,
     });

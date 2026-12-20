@@ -453,6 +453,14 @@ model Order {
   // Nom du plat figé à la commande — reste correct même si le resto renomme
   // ou supprime le plat ensuite.
   mealNameSnapshot    String?
+  // Durable identity/content/financial evidence, independent of the live Meal.
+  junaProviderIdSnapshot String? @db.Uuid
+  junaProviderNameSnapshot String?
+  mealContentSnapshot Json?
+  mealUnitPriceSnapshot Int?
+  junaCommissionAmount Int?
+  junaQuantity Int?
+  junaClientRequestId String? @db.Uuid
   // Posé quand le resto accepte explicitement la commande (étape distincte
   // de la réception). Jamais déduit du statut ACTIVE, propre aux abonnements.
   acceptedAt          DateTime?
@@ -484,6 +492,8 @@ model Order {
   @@index([subscriptionId])
   @@index([status])
   @@index([orderNumber])
+  @@unique([userId, junaClientRequestId])
+  @@index([junaProviderIdSnapshot])
   @@index([junaPurchaseId])
   @@index([status, autoConfirmAt])
   @@map("orders")
@@ -627,7 +637,7 @@ model JunaOffer {
   name          String
   // Prix de vente du pass au client — indépendant du prix restaurant de
   // chaque plat inclus.
-  price         Float
+  price         Int
   mealsIncluded Int
   mealType      MealType // LUNCH ou DINNER (validé en zod, pas de contrainte enum dédiée)
   validityDays  Int
@@ -635,7 +645,7 @@ model JunaOffer {
   // jamais recalculé après coup sur un pass déjà vendu.
   bonusMeals    Int      @default(0)
   promoLabel    String?
-  isActive      Boolean  @default(true)
+  isActive      Boolean  @default(false)
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
@@ -675,10 +685,14 @@ model JunaCheckout {
   clientRequestId String        @unique @db.Uuid
   // Conditions figées au moment du checkout, jamais recalculées depuis
   // l'offre après coup (une offre peut changer entre-temps).
-  amount                Float
+  amount                Int
   mealsIncludedSnapshot Int
   bonusMealsSnapshot    Int
   validityDaysSnapshot  Int
+  // Immutable rights at checkout; restaurant prices are re-read for each future order.
+  offerNameSnapshot String?
+  mealTypeSnapshot MealType?
+  itemsSnapshot Json?
   status          PaymentStatus @default(PENDING)
   createdAt       DateTime      @default(now())
   updatedAt       DateTime      @updatedAt
@@ -750,7 +764,7 @@ model PayoutOrder {
   orderId  String @unique @db.Uuid
   // Montant net figé pour cette commande précise dans ce lot — toujours égal
   // à order.providerAmount au moment de la constitution du lot.
-  amount   Float
+  amount   Int
 
   payout Payout @relation(fields: [payoutId], references: [id], onDelete: Cascade)
   order  Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)

@@ -7,13 +7,13 @@ const mealTypeEnum = z.enum(['LUNCH', 'DINNER']);
 export const createJunaOfferSchema = z
   .object({
     name: z.string().trim().min(2, 'Minimum 2 caractères').max(100),
-    price: z.number().int().positive('Le prix doit être un entier positif'),
-    mealsIncluded: z.number().int().positive('Au moins 1 plat'),
+    price: z.number().int().max(2147483647).positive('Le prix doit être un entier positif'),
+    mealsIncluded: z.number().int().max(2147483647).positive('Au moins 1 plat'),
     mealType: mealTypeEnum,
-    validityDays: z.number().int().positive('Durée de validité invalide'),
-    bonusMeals: z.number().int().min(0).default(0),
+    validityDays: z.number().int().max(2147483647).positive('Durée de validité invalide'),
+    bonusMeals: z.number().int().max(2147483647).min(0).default(0),
     promoLabel: z.string().trim().max(120).optional(),
-    isActive: z.boolean().default(true),
+    isActive: z.boolean().default(false),
   })
   .strict();
 export type CreateJunaOfferDTO = z.infer<typeof createJunaOfferSchema>;
@@ -21,11 +21,11 @@ export type CreateJunaOfferDTO = z.infer<typeof createJunaOfferSchema>;
 export const updateJunaOfferSchema = z
   .object({
     name: z.string().trim().min(2).max(100).optional(),
-    price: z.number().int().positive().optional(),
-    mealsIncluded: z.number().int().positive().optional(),
+    price: z.number().int().max(2147483647).positive().optional(),
+    mealsIncluded: z.number().int().max(2147483647).positive().optional(),
     mealType: mealTypeEnum.optional(),
-    validityDays: z.number().int().positive().optional(),
-    bonusMeals: z.number().int().min(0).optional(),
+    validityDays: z.number().int().max(2147483647).positive().optional(),
+    bonusMeals: z.number().int().max(2147483647).min(0).optional(),
     promoLabel: z.string().trim().max(120).optional().nullable(),
     isActive: z.boolean().optional(),
   })
@@ -77,6 +77,8 @@ export type PurchaseJunaOfferDTO = z.infer<typeof purchaseJunaOfferSchema>;
 
 export const createJunaOrderSchema = z
   .object({
+    clientRequestId: z.string().uuid('Jeton de requête invalide'),
+    quantity: z.number().int().min(1).max(2147483647).default(1),
     junaPurchaseId: z.string().uuid('ID de pass invalide'),
     mealId: z.string().uuid('ID de plat invalide'),
     deliveryMethod: z.enum(['DELIVERY', 'PICKUP']),
@@ -113,7 +115,7 @@ export const junaPayoutLotIdParamSchema = z.object({
 
 export const confirmManualJunaPayoutLotSchema = z
   .object({
-    amount: z.number().int().positive().optional(),
+    amount: z.number().int().max(2147483647).positive().optional(),
     reference: z.string().trim().min(1).max(200).optional(),
     note: z.string().trim().max(500).optional(),
   })

@@ -3,6 +3,12 @@ import { z } from 'zod';
 const mealTypeEnum = z.enum(['BREAKFAST', 'LUNCH', 'DINNER', 'SNACK']);
 const mealPriceTypeEnum = z.enum(['FIXED', 'MULTIPLE', 'RANGE']);
 
+// Included in the restaurant's final price, never separate purchasable extras.
+const includedItemsSchema = z.array(z.object({
+  label: z.string().trim().min(1).max(100),
+  quantity: z.number().int().min(1).max(100).optional(),
+}).strict()).max(20);
+
 const mealPricingSchema = z.object({
   label: z.string().min(1, 'Label requis').max(100, 'Maximum 100 caractères').trim(),
   price: z.number().positive('Le prix doit être positif').min(100, 'Prix minimum: 100 XOF'),
@@ -20,6 +26,7 @@ export const createMealSchema = z.object({
     .max(500, 'Maximum 500 caractères')
     .trim(),
   mealType: mealTypeEnum,
+  includedItems: includedItemsSchema.optional(),
   imageUrl: z
     .string({ required_error: 'URL de l\'image requise' })
     .url('URL invalide'),
@@ -63,6 +70,7 @@ export const updateMealSchema = z.object({
   name: z.string().min(2, 'Minimum 2 caractères').max(100, 'Maximum 100 caractères').trim().optional(),
   description: z.string().min(5, 'Minimum 5 caractères').max(500, 'Maximum 500 caractères').trim().optional(),
   mealType: mealTypeEnum.optional(),
+  includedItems: includedItemsSchema.nullable().optional(),
   imageUrl: z.string().url('URL invalide').optional().or(z.literal('')),
   isActive: z.boolean().optional(),
   priceType: mealPriceTypeEnum.optional(),

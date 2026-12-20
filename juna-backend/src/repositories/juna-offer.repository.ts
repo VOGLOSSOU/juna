@@ -1,7 +1,7 @@
 import prisma from '@/config/database';
 import { Prisma } from '@prisma/client';
 
-const OFFER_WITH_ITEMS = {
+export const OFFER_WITH_ITEMS = {
   items: {
     include: {
       meal: {
@@ -10,11 +10,12 @@ const OFFER_WITH_ITEMS = {
           name: true,
           description: true,
           price: true,
+          priceType: true,
           imageUrl: true,
           mealType: true,
           isActive: true,
           includedItems: true,
-          provider: { select: { id: true, businessName: true, logo: true } },
+          provider: { select: { id: true, businessName: true, logo: true, status: true, acceptsDelivery: true, acceptsPickup: true } },
         },
       },
     },
