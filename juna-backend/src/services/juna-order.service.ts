@@ -17,21 +17,31 @@ export async function lockJunaPurchase(tx: Prisma.TransactionClient, id: string)
   return purchase;
 }
 
-// Un même jeton client rejoué avec un contenu différent (plat, quantité, pass,
-// mode de réception...) n'est jamais une reprise légitime : le signaler plutôt
-// que de retourner silencieusement l'ancienne commande.
-function assertSameOrderIntent(order: { junaPurchaseId: string | null; mealId: string | null; junaQuantity: number | null;
-  deliveryMethod: string; deliveryAddress: string | null; deliveryCity: string | null; pickupLocation: string | null },
-  data: CreateJunaOrderDTO) {
-  const matches =
-    order.junaPurchaseId === data.junaPurchaseId &&
-    order.mealId === data.mealId &&
-    order.junaQuantity === data.quantity &&
-    order.deliveryMethod === data.deliveryMethod &&
-    (order.deliveryAddress ?? null) === (data.deliveryAddress ?? null) &&
-    (order.deliveryCity ?? null) === (data.deliveryCity ?? null) &&
-    (order.pickupLocation ?? null) === (data.pickupLocation ?? null);
-  if (!matches) {
+// Persist the original normalized intent. Do not compare against mealId:
+// its FK becomes null when the restaurant deletes the live catalog entry.
+function orderIntent(data: CreateJunaOrderDTO) {
+  const text = (value: string | null | undefined) => value?.trim() || null;
+  return {
+    version: 1,
+    junaPurchaseId: data.junaPurchaseId.toLowerCase(),
+    mealId: data.mealId.toLowerCase(),
+    quantity: data.quantity,
+    deliveryMethod: data.deliveryMethod,
+    deliveryAddress: text(data.deliveryAddress),
+    deliveryCity: text(data.deliveryCity),
+    pickupLocation: text(data.pickupLocation),
+  };
+}
+
+function assertSameOrderIntent(order: { junaRequestSnapshot: Prisma.JsonValue }, data: CreateJunaOrderDTO) {
+  const snapshot = order.junaRequestSnapshot;
+  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) {
+    // A historical row whose meal was already deleted before the migration
+    // cannot be reconstructed safely. Never invent a meal ID or debit again.
+    throw new ConflictError('Cette ancienne commande doit être vérifiée avant reprise.', 'JUNA_ORDER_REQUEST_UNVERIFIABLE');
+  }
+  const expected = orderIntent(data);
+  if (!Object.entries(expected).every(([key, value]) => snapshot[key] === value)) {
     throw new ConflictError('Ce jeton de requête correspond à une commande différente.', 'JUNA_ORDER_REQUEST_CONFLICT');
   }
 }
@@ -50,13 +60,20 @@ export class JunaOrderService {
       try {
         return await this.createOnce(userId, data);
       } catch (error) {
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002' &&
+            Array.isArray(error.meta?.target) && error.meta.target.includes('junaClientRequestId')) {
+          const retry = await prisma.order.findUnique({
+            where: { userId_junaClientRequestId: { userId, junaClientRequestId: data.clientRequestId } },
+          });
+          if (retry) { assertSameOrderIntent(retry, data); return retry; }
+        }
         if (
           error instanceof Prisma.PrismaClientKnownRequestError &&
           error.code === 'P2002' &&
           (Array.isArray(error.meta?.target) ? (error.meta.target as string[]) : []).includes('orderNumber')
         ) {
-          // Un peu d'aléa : deux tentatives concurrentes retentant en lockstep
-          // sans cela peuvent se recroiser indéfiniment sur le même numéro.
+          // Defensive retry for a manually imported/legacy collision. The next
+          // attempt consumes a new sequence value, never the same count()+1.
           await new Promise((resolve) => setTimeout(resolve, 5 + Math.random() * 25));
           continue;
         }
@@ -127,6 +144,7 @@ export class JunaOrderService {
           deliveryCity: data.deliveryCity,
           pickupLocation: data.pickupLocation,
           junaClientRequestId: data.clientRequestId,
+          junaRequestSnapshot: orderIntent(data),
           autoConfirmAt: new Date(now.getTime() + EIGHT_HOURS_MS),
           ...snapshot,
         },

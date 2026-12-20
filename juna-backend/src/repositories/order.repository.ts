@@ -335,15 +335,18 @@ export class OrderRepository {
   /**
    * Obtenir le prochain numéro de commande
    */
-  // Un appelant qui doit retenter sur collision de orderNumber (voir
-  // juna-order.service.ts) doit lire le compte depuis sa propre transaction,
-  // jamais depuis le client global, pour rester cohérent entre tentatives.
+  // One PostgreSQL sequence shared by subscriptions and Juna orders.
+  // nextval is atomic and is not rolled back: deletion/rollback never reuses a number.
   async getNextOrderNumber(client: Prisma.TransactionClient | typeof prisma = prisma): Promise<string> {
-    const count = await client.order.count();
-    const year = new Date().getFullYear();
-    const month = String(new Date().getMonth() + 1).padStart(2, '0');
-    return `ORD-${year}${month}-${String(count + 1).padStart(5, '0')}`;
+    const [row] = await client.$queryRaw<Array<{ value: bigint }>>`
+      SELECT nextval('order_number_seq'::regclass) AS value
+    `;
+    const date = new Date();
+    const year = date.getFullYear();
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    return `ORD-${year}${month}-${row.value.toString().padStart(5, '0')}`;
   }
+
 }
 
 export default new OrderRepository();

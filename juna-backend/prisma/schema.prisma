@@ -461,6 +461,8 @@ model Order {
   junaCommissionAmount Int?
   junaQuantity Int?
   junaClientRequestId String? @db.Uuid
+  // Original request, independent of nullable/deletable catalog relations.
+  junaRequestSnapshot Json?
   // Posé quand le resto accepte explicitement la commande (étape distincte
   // de la réception). Jamais déduit du statut ACTIVE, propre aux abonnements.
   acceptedAt          DateTime?

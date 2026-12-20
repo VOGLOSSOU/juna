@@ -342,3 +342,13 @@ Le partage éventuel d'un même plat entre plusieurs offres peut être pris en c
 - Le webhook, la consultation de statut et la réconciliation du service des abonnements excluent les paiements de checkout Juna, y compris leurs callbacks déjà terminaux. Le futur aiguilleur vers le service Juna reste à implémenter ; une référence Juna n'est pas traitée comme un paiement d'abonnement.
 - Nouvelle migration additive `20261220220000_juna_foundations` : snapshots, unicité de requête commande par client, brouillons par défaut et montants des nouvelles tables Juna en entiers XOF. Elle refuse de convertir silencieusement d'éventuels montants fractionnaires ou hors plage. Les colonnes financières historiques des abonnements ne changent pas.
 - Les checkouts antérieurs sans snapshot ne doivent pas être payés à partir de l'offre courante : `prepare()` refuse leur reprise afin qu'ils soient vérifiés explicitement.
+
+### 3.12 Numérotation et intention originale de commande
+
+- Le générateur commun de numéros consomme la séquence PostgreSQL `order_number_seq` via le client Prisma fourni (transactionnel pour Juna). Les abonnements utilisent le même générateur, sans modification de leur parcours métier.
+- La migration `20261221000000_order_sequence_and_juna_request_snapshot` initialise la séquence au-dessus du plus grand suffixe numérique existant, sous verrou pendant l'initialisation. Aucun numéro historique n'est réécrit. Suppressions et transactions annulées peuvent laisser des trous : c'est attendu et ne provoque aucune réutilisation.
+- Le retry Juna sur une collision exceptionnelle d'un numéro importé reste borné ; chaque tentative consomme une nouvelle valeur, au lieu de recalculer `count()+1`.
+- Chaque nouvelle commande conserve `junaRequestSnapshot` (version 1) : pass, plat demandé, quantité, mode et informations de réception normalisés. Le rejeu compare cette intention figée, jamais la clé étrangère `mealId` susceptible de devenir nulle après suppression du plat.
+- Le même jeton et la même intention renvoient la commande existante, même après suppression du plat. Le même jeton avec une intention différente renvoie `JUNA_ORDER_REQUEST_CONFLICT`, y compris lors de courses entre deux pass.
+- Les commandes Juna existantes sont rétroremplies lorsque leurs identifiants et leur quantité sont encore disponibles. Si le plat avait déjà été supprimé avant la migration, ne pas deviner son identité : un rejeu exige une vérification explicite (`JUNA_ORDER_REQUEST_UNVERIFIABLE`) et ne réserve aucun crédit supplémentaire.
+- Cette évolution nécessite l'exécution de la migration SQL, notamment pour créer la séquence ; une simple génération du client Prisma ne suffit pas.

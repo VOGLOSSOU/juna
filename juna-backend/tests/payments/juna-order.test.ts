@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto';
+import { Prisma } from '@prisma/client';
 import prisma from '@/config/database';
 import junaOfferService from '@/services/juna-offer.service';
 import checkoutService from '@/services/juna-checkout.service';
@@ -256,4 +257,67 @@ test('deux commandes concurrentes sur des pass différents n\'échouent jamais s
   expect(results.every((r) => r.status === 'fulfilled')).toBe(true);
   const [a, b] = results as PromiseFulfilledResult<Awaited<ReturnType<typeof junaOrderService.create>>>[];
   expect(a.value.orderNumber).not.toBe(b.value.orderNumber);
+});
+
+test('la suppression du plat ne transforme pas un rejeu identique en nouvelle commande ou en conflit', async () => {
+  const meal = await prisma.meal.create({ data: { providerId, name: `Plat temporaire ${randomUUID()}`, description: 'Plat et jus inclus', price: 1600, mealType: 'LUNCH' } });
+  await junaOfferService.addItem(offerId, meal.id);
+  const purchase = await makePurchase(clientUserId);
+  const input = orderInput({ junaPurchaseId: purchase.id, mealId: meal.id, quantity: 2 });
+  const original = await junaOrderService.create(clientUserId, input);
+  await prisma.meal.delete({ where: { id: meal.id } });
+  const replay = await junaOrderService.create(clientUserId, input);
+  expect(replay.id).toBe(original.id);
+  expect(replay.mealId).toBeNull();
+  expect(replay.junaRequestSnapshot).toMatchObject({ mealId: meal.id, quantity: 2 });
+  await expect(junaOrderService.create(clientUserId, { ...input, quantity: 3 })).rejects.toMatchObject({ code: 'JUNA_ORDER_REQUEST_CONFLICT' });
+  expect((await prisma.junaPurchase.findUniqueOrThrow({ where: { id: purchase.id } })).mealsRemaining).toBe(8);
+  expect(await prisma.junaCreditMovement.count({ where: { orderId: original.id, type: 'RESERVED' } })).toBe(1);
+});
+
+test('la numérotation ne réutilise pas un trou après suppression et partage la séquence entre clients Prisma', async () => {
+  const purchase = await makePurchase(clientUserId);
+  const first = await junaOrderService.create(clientUserId, orderInput({ junaPurchaseId: purchase.id }));
+  const second = await junaOrderService.create(clientUserId, orderInput({ junaPurchaseId: purchase.id }));
+  await orderService.cancel(first.id, clientUserId, 'USER');
+  await prisma.junaCreditMovement.deleteMany({ where: { orderId: first.id } });
+  await prisma.order.delete({ where: { id: first.id } });
+  const third = await junaOrderService.create(clientUserId, orderInput({ junaPurchaseId: purchase.id }));
+  const suffix = (number: string) => BigInt(number.split('-').pop()!);
+  expect(suffix(third.orderNumber) > suffix(second.orderNumber)).toBe(true);
+  const [standalone, transactional] = await Promise.all([
+    orderRepository.getNextOrderNumber(),
+    prisma.$transaction(tx => orderRepository.getNextOrderNumber(tx)),
+  ]);
+  expect(standalone).not.toBe(transactional);
+  let rolledBackNumber = '';
+  await expect(prisma.$transaction(async tx => {
+    rolledBackNumber = await orderRepository.getNextOrderNumber(tx);
+    throw new Error('Intentional rollback');
+  })).rejects.toThrow('Intentional rollback');
+  expect(suffix(await orderRepository.getNextOrderNumber()) > suffix(rolledBackNumber)).toBe(true);
+});
+
+test('deux intentions différentes concurrentes avec le même jeton ne débitent qu’un seul pass', async () => {
+  const a = await makePurchase(clientUserId);
+  const b = await makePurchase(clientUserId);
+  const key = randomUUID();
+  const result = await Promise.allSettled([
+    junaOrderService.create(clientUserId, orderInput({ junaPurchaseId: a.id, clientRequestId: key })),
+    junaOrderService.create(clientUserId, orderInput({ junaPurchaseId: b.id, clientRequestId: key })),
+  ]);
+  expect(result.filter(r => r.status === 'fulfilled')).toHaveLength(1);
+  const rejected = result.find(r => r.status === 'rejected') as PromiseRejectedResult;
+  expect(rejected.reason.code).toBe('JUNA_ORDER_REQUEST_CONFLICT');
+  const passes = await prisma.junaPurchase.findMany({ where: { id: { in: [a.id, b.id] } } });
+  expect(passes.reduce((total, pass) => total + pass.mealsRemaining, 0)).toBe(19);
+});
+
+test('une ancienne intention impossible à reconstruire ne produit jamais de nouveau débit', async () => {
+  const purchase = await makePurchase(clientUserId);
+  const input = orderInput({ junaPurchaseId: purchase.id });
+  const order = await junaOrderService.create(clientUserId, input);
+  await prisma.order.update({ where: { id: order.id }, data: { junaRequestSnapshot: Prisma.DbNull } });
+  await expect(junaOrderService.create(clientUserId, input)).rejects.toMatchObject({ code: 'JUNA_ORDER_REQUEST_UNVERIFIABLE' });
+  expect((await prisma.junaPurchase.findUniqueOrThrow({ where: { id: purchase.id } })).mealsRemaining).toBe(9);
 });
