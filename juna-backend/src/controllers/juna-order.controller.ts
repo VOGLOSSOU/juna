@@ -64,6 +64,16 @@ export class JunaOrderController {
       next(err);
     }
   }
+
+  async confirmReceived(req: Request, res: Response, next: NextFunction) {
+    try {
+      if (!req.user) throw new UnauthorizedError();
+      const order = await junaOrderService.confirmReceived(req.params.id, req.user.id);
+      res.status(200).json({ success: true, data: order });
+    } catch (err) {
+      next(err);
+    }
+  }
 }
 
 export default new JunaOrderController();

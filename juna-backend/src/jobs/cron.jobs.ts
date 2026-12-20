@@ -8,6 +8,7 @@ import payoutService from '@/services/payout.service';
 import adminEventEmailService from '@/services/admin-event-email.service';
 import qrestoPaymentService from '@/modules/qresto/services/payment.service';
 import junaPurchaseService from '@/services/juna-purchase.service';
+import junaOrderService from '@/services/juna-order.service';
 
 /**
  * Job cron pour nettoyer les abonnements actifs expirés
@@ -107,6 +108,13 @@ export const startCronJobs = () => {
       await junaPurchaseService.reconcilePendingPurchases();
     } catch (error) {
       logError('Juna purchase reconciliation failed', error);
+    }
+  }, { timezone: 'UTC' });
+  cron.schedule('* * * * *', async () => {
+    try {
+      await junaOrderService.autoConfirmDue();
+    } catch (error) {
+      logError('Juna order auto-confirmation failed', error);
     }
   }, { timezone: 'UTC' });
   logInfo('Cron jobs started successfully');

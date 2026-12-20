@@ -78,6 +78,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  await prisma.supportTicket.deleteMany({ where: { userId: clientUserId } });
   await prisma.junaCreditMovement.deleteMany({ where: { purchase: { userId: clientUserId } } });
   await prisma.order.deleteMany({ where: { userId: clientUserId } });
   await prisma.junaPurchase.deleteMany({ where: { userId: clientUserId } });
@@ -319,5 +320,85 @@ test('une ancienne intention impossible à reconstruire ne produit jamais de nou
   const order = await junaOrderService.create(clientUserId, input);
   await prisma.order.update({ where: { id: order.id }, data: { junaRequestSnapshot: Prisma.DbNull } });
   await expect(junaOrderService.create(clientUserId, input)).rejects.toMatchObject({ code: 'JUNA_ORDER_REQUEST_UNVERIFIABLE' });
+  expect((await prisma.junaPurchase.findUniqueOrThrow({ where: { id: purchase.id } })).mealsRemaining).toBe(9);
+});
+
+async function acceptedOrder() {
+  const purchase = await makePurchase(clientUserId);
+  const order = await junaOrderService.create(clientUserId, orderInput({ junaPurchaseId: purchase.id }));
+  await junaOrderService.accept(order.id, providerUserId);
+  return { purchase, order };
+}
+
+test('le client confirme la réception : commande terminée, idempotent, jamais avant acceptation', async () => {
+  const purchase = await makePurchase(clientUserId);
+  const order = await junaOrderService.create(clientUserId, orderInput({ junaPurchaseId: purchase.id }));
+  await expect(junaOrderService.confirmReceived(order.id, clientUserId)).rejects.toMatchObject({ code: 'JUNA_ORDER_NOT_ACCEPTED' });
+
+  await junaOrderService.accept(order.id, providerUserId);
+  const confirmed = await junaOrderService.confirmReceived(order.id, clientUserId);
+  expect(confirmed.status).toBe('COMPLETED');
+  expect(confirmed.receivedConfirmedBy).toBe('CLIENT');
+  expect(confirmed.receivedConfirmedAt).not.toBeNull();
+
+  const replay = await junaOrderService.confirmReceived(order.id, clientUserId);
+  expect(replay.receivedConfirmedAt).toEqual(confirmed.receivedConfirmedAt);
+  await expect(junaOrderService.confirmReceived(order.id, randomUUID())).rejects.toMatchObject({ code: 'FORBIDDEN' });
+});
+
+test('une réclamation ouverte bloque la confirmation de réception', async () => {
+  const { order } = await acceptedOrder();
+  const ticket = await prisma.supportTicket.create({
+    data: { userId: clientUserId, orderId: order.id, category: 'DELIVERY', subject: 'Non reçu', description: 'Test', status: 'OPEN' },
+  });
+  await expect(junaOrderService.confirmReceived(order.id, clientUserId)).rejects.toMatchObject({ code: 'JUNA_ORDER_CLAIM_BLOCKING' });
+  await prisma.supportTicket.update({ where: { id: ticket.id }, data: { status: 'RESOLVED' } });
+  const confirmed = await junaOrderService.confirmReceived(order.id, clientUserId);
+  expect(confirmed.status).toBe('COMPLETED');
+});
+
+test('le cron ne confirme jamais une commande non acceptée, annulée, pas encore échue ou sous réclamation', async () => {
+  const past = new Date(Date.now() - 1000);
+  const future = new Date(Date.now() + 3600000);
+
+  const pending = await junaOrderService.create(clientUserId, orderInput({ junaPurchaseId: (await makePurchase(clientUserId)).id }));
+  await prisma.order.update({ where: { id: pending.id }, data: { autoConfirmAt: past } });
+
+  // Simule une annulation support après acceptation (pas encore un self-service, voir §3.10).
+  const { order: cancelled } = await acceptedOrder();
+  await prisma.order.update({ where: { id: cancelled.id }, data: { status: 'CANCELLED', autoConfirmAt: past } });
+
+  const { order: notYetDue } = await acceptedOrder();
+  await prisma.order.update({ where: { id: notYetDue.id }, data: { autoConfirmAt: future } });
+
+  const { order: claimed } = await acceptedOrder();
+  await prisma.order.update({ where: { id: claimed.id }, data: { autoConfirmAt: past } });
+  await prisma.supportTicket.create({
+    data: { userId: clientUserId, orderId: claimed.id, category: 'QUALITY', subject: 'Litige', description: 'Test', status: 'IN_PROGRESS' },
+  });
+
+  const { order: due, purchase: duePurchase } = await acceptedOrder();
+  await prisma.order.update({ where: { id: due.id }, data: { autoConfirmAt: past } });
+
+  await junaOrderService.autoConfirmDue();
+
+  expect((await prisma.order.findUniqueOrThrow({ where: { id: pending.id } })).status).toBe('PENDING');
+  expect((await prisma.order.findUniqueOrThrow({ where: { id: cancelled.id } })).status).toBe('CANCELLED');
+  expect((await prisma.order.findUniqueOrThrow({ where: { id: notYetDue.id } })).status).toBe('ACCEPTED');
+  expect((await prisma.order.findUniqueOrThrow({ where: { id: claimed.id } })).status).toBe('ACCEPTED');
+  const confirmedDue = await prisma.order.findUniqueOrThrow({ where: { id: due.id } });
+  expect(confirmedDue.status).toBe('COMPLETED');
+  expect(confirmedDue.receivedConfirmedBy).toBe('AUTOMATIC');
+  expect((await prisma.junaPurchase.findUniqueOrThrow({ where: { id: duePurchase.id } })).mealsRemaining).toBe(9);
+});
+
+test('le cron rattrape une échéance ancienne après redémarrage, sans se limiter au jour courant', async () => {
+  const { order, purchase } = await acceptedOrder();
+  const longAgo = new Date(Date.now() - 30 * 86400000);
+  await prisma.order.update({ where: { id: order.id }, data: { autoConfirmAt: longAgo, createdAt: longAgo } });
+  await junaOrderService.autoConfirmDue();
+  const confirmed = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
+  expect(confirmed.status).toBe('COMPLETED');
+  expect(confirmed.receivedConfirmedBy).toBe('AUTOMATIC');
   expect((await prisma.junaPurchase.findUniqueOrThrow({ where: { id: purchase.id } })).mealsRemaining).toBe(9);
 });

@@ -205,6 +205,89 @@ export class JunaOrderService {
     });
   }
 
+  // Idempotent : confirmer une commande déjà reçue (client ou auto) renvoie le même résultat.
+  async confirmReceived(orderId: string, userId: string) {
+    return prisma.$transaction(async (tx) => {
+      await lockPaymentOrder(tx, orderId);
+      const order = await tx.order.findUnique({ where: { id: orderId } });
+      if (!order || !order.junaPurchaseId) throw new NotFoundError('Commande Juna introuvable', 'ORDER_NOT_FOUND');
+      if (order.userId !== userId) throw new ForbiddenError('Accès refusé', 'FORBIDDEN');
+      if (order.receivedConfirmedAt) return order;
+      if (order.status !== OrderStatus.ACCEPTED) {
+        throw new ConflictError("Cette commande doit d'abord être acceptée par le restaurant.", 'JUNA_ORDER_NOT_ACCEPTED');
+      }
+      if (await this.hasBlockingClaim(tx, orderId)) {
+        throw new ConflictError('Une réclamation est ouverte sur cette commande : contactez le support.', 'JUNA_ORDER_CLAIM_BLOCKING');
+      }
+      return tx.order.update({
+        where: { id: orderId },
+        data: {
+          status: OrderStatus.COMPLETED,
+          completedAt: new Date(),
+          receivedConfirmedAt: new Date(),
+          receivedConfirmedBy: 'CLIENT',
+        },
+      });
+    });
+  }
+
+  private async hasBlockingClaim(tx: Prisma.TransactionClient, orderId: string) {
+    const blocking = await tx.supportTicket.findFirst({
+      where: { orderId, status: { in: ['OPEN', 'IN_PROGRESS', 'ESCALATED'] } },
+    });
+    return !!blocking;
+  }
+
+  // Cron de rattrapage : ne borne jamais la recherche au jour courant, pour
+  // traiter aussi les échéances anciennes après un redémarrage.
+  async autoConfirmDue(limit = 100) {
+    const due = await prisma.order.findMany({
+      where: {
+        junaPurchaseId: { not: null },
+        status: OrderStatus.ACCEPTED,
+        autoConfirmAt: { lte: new Date() },
+        receivedConfirmedAt: null,
+      },
+      take: limit,
+    });
+    for (const order of due) {
+      try {
+        await this.autoConfirmOne(order.id);
+      } catch (error) {
+        console.error('[JunaOrder] Auto-confirmation failed for order %s: %s', order.id, error instanceof Error ? error.message : 'unknown error');
+      }
+    }
+  }
+
+  private async autoConfirmOne(orderId: string) {
+    return prisma.$transaction(async (tx) => {
+      await lockPaymentOrder(tx, orderId);
+      // Toutes les conditions sont revérifiées sous verrou : une acceptation,
+      // réception ou annulation concurrente a pu changer l'état entre la
+      // sélection du lot et ce verrou.
+      const order = await tx.order.findUnique({ where: { id: orderId } });
+      if (
+        !order ||
+        order.status !== OrderStatus.ACCEPTED ||
+        order.receivedConfirmedAt ||
+        !order.autoConfirmAt ||
+        order.autoConfirmAt > new Date()
+      ) {
+        return null;
+      }
+      if (await this.hasBlockingClaim(tx, orderId)) return null;
+      return tx.order.update({
+        where: { id: orderId },
+        data: {
+          status: OrderStatus.COMPLETED,
+          completedAt: new Date(),
+          receivedConfirmedAt: new Date(),
+          receivedConfirmedBy: 'AUTOMATIC',
+        },
+      });
+    });
+  }
+
   async listForUser(userId: string) {
     return prisma.order.findMany({
       where: { userId, junaPurchaseId: { not: null } },

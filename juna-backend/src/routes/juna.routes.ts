@@ -76,4 +76,11 @@ router.put(
   junaOrderController.refuse.bind(junaOrderController)
 );
 
+router.post(
+  '/orders/:id/confirm-received',
+  authenticate,
+  validateParams(junaOrderIdParamSchema),
+  junaOrderController.confirmReceived.bind(junaOrderController)
+);
+
 export default router;
