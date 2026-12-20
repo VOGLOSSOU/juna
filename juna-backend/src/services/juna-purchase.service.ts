@@ -152,8 +152,21 @@ export class JunaPurchaseService {
         });
         return { mismatch: true as const };
       }
-      // Monotonic transitions: duplicated or stale callbacks never change a final attempt.
-      if (!isPending(attempt.status)) return {};
+      // Un SUCCESS déjà acté est une confirmation redondante : rien à refaire.
+      if (attempt.status === PaymentStatus.SUCCESS) return {};
+      // Un FAILED qui reçoit maintenant un SUCCESSFUL est une contradiction réelle
+      // (l'argent a pu partir malgré l'échec initial) : jamais réémis aveuglément,
+      // toujours signalé pour contrôle manuel. Un FAILED confirmé par un nouveau
+      // FAILED reste un no-op silencieux.
+      if (attempt.status === PaymentStatus.FAILED) {
+        if (remote.status === 'SUCCESSFUL') {
+          await tx.paymentAttempt.update({
+            where: { id: attemptId },
+            data: { needsReview: true, reviewReason: 'LATE_SUCCESS_AFTER_FAILURE', gatewayResponse: json(remote) },
+          });
+        }
+        return {};
+      }
       const finalStatus =
         remote.status === 'SUCCESSFUL'
           ? PaymentStatus.SUCCESS
@@ -312,13 +325,15 @@ export class JunaPurchaseService {
     await this.applyVerified(attemptId, remote);
   }
 
+  // Le nom/type affichés sont ceux figés au checkout, jamais l'offre courante :
+  // l'offre peut être modifiée après coup (prix, mealType, composition) sans
+  // jamais changer ce que ce pass déjà acheté donne réellement droit.
   async listForUser(userId: string) {
     return prisma.junaPurchase.findMany({
       where: { userId },
       orderBy: { purchasedAt: 'desc' },
       include: {
-        offer: { select: { id: true, name: true, mealType: true } },
-        checkout: { select: { itemsSnapshot: true } },
+        checkout: { select: { offerNameSnapshot: true, mealTypeSnapshot: true, itemsSnapshot: true } },
       },
     });
   }
@@ -351,7 +366,11 @@ export class JunaPurchaseService {
     const known = await prisma.paymentAttempt.findFirst({
       where: { reference: payload.reference, gateway: 'FEEXPAY', payment: { junaCheckoutId: { not: null } } },
     });
-    if (known && !isPending(known.status)) return { received: true };
+    // Déjà acté avec succès : confirmation redondante, rien à refaire (idempotence).
+    // Un FAILED, en revanche, n'est jamais court-circuité ici : une confirmation
+    // tardive qui le contredirait doit être revérifiée et signalée, jamais ignorée
+    // silencieusement (voir applyVerified).
+    if (known && known.status === PaymentStatus.SUCCESS) return { received: true };
     const hint = callbackValue(payload.callback_info);
     const candidate =
       known ??

@@ -2,10 +2,10 @@ import { Request, Response, NextFunction } from 'express';
 import junaOfferService from '@/services/juna-offer.service';
 import junaPurchaseService from '@/services/juna-purchase.service';
 import { UnauthorizedError, NotFoundError } from '@/utils/errors.util';
-import { purchaseJunaOfferSchema } from '@/validators/juna.validator';
+import type { PurchaseJunaOfferDTO } from '@/validators/juna.validator';
 
 export class JunaController {
-  // Offres publiées, visibles par tout client authentifié.
+  // Catalogue public des offres publiées — aucune authentification requise.
   async listOffers(req: Request, res: Response, next: NextFunction) {
     try {
       const offers = await junaOfferService.list(false);
@@ -26,10 +26,11 @@ export class JunaController {
     }
   }
 
+  // Le corps est déjà validé/transformé par le middleware validateBody.
   async purchase(req: Request, res: Response, next: NextFunction) {
     try {
       if (!req.user) throw new UnauthorizedError();
-      const { clientRequestId, phoneNumber, provider } = purchaseJunaOfferSchema.parse(req.body);
+      const { clientRequestId, phoneNumber, provider } = req.body as PurchaseJunaOfferDTO;
       const result = await junaPurchaseService.purchase(req.user.id, req.params.id, {
         clientRequestId,
         phoneNumber,

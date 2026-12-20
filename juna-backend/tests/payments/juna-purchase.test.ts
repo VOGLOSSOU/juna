@@ -224,8 +224,65 @@ test('ne publie jamais un pass depuis une offre inactive ou inexistante', async 
     bonusMeals: 0,
     isActive: false,
   });
-  const res = await request(app).get(`/juna/offers/${draft.id}`).set(auth());
+  const res = await request(app).get(`/juna/offers/${draft.id}`);
   expect(res.status).toBe(404);
-  const missing = await request(app).get(`/juna/offers/${randomUUID()}`).set(auth());
+  const missing = await request(app).get(`/juna/offers/${randomUUID()}`);
   expect(missing.status).toBe(404);
+});
+
+test('le catalogue des offres publiées est consultable sans authentification', async () => {
+  const list = await request(app).get('/juna/offers');
+  expect(list.status).toBe(200);
+  expect(list.body.data.some((o: { id: string }) => o.id === offerId)).toBe(true);
+  const detail = await request(app).get(`/juna/offers/${offerId}`);
+  expect(detail.status).toBe(200);
+  expect(detail.body.data.id).toBe(offerId);
+});
+
+test('un corps d\'achat invalide est rejeté en 400, jamais en erreur serveur', async () => {
+  const missingFields = await request(app).post(`/juna/offers/${offerId}/purchase`).set(auth()).send({});
+  expect(missingFields.status).toBe(400);
+  const badClientRequestId = await request(app)
+    .post(`/juna/offers/${offerId}/purchase`)
+    .set(auth())
+    .send({ clientRequestId: 'not-a-uuid', phoneNumber: '+229 01 66 00 00 00', provider: 'MTN' });
+  expect(badClientRequestId.status).toBe(400);
+  expect(gateway.requestToPay).not.toHaveBeenCalled();
+});
+
+test('un succès tardif qui contredit un échec déjà acté est signalé pour contrôle, jamais réémis', async () => {
+  const reference = randomUUID();
+  gateway.requestToPay.mockResolvedValueOnce({ reference, status: 'FAILED' } as any);
+  const initiated = await request(app).post(`/juna/offers/${offerId}/purchase`).set(auth(otherUserId)).send(purchaseBody());
+  expect(initiated.body.data.status).toBe('FAILED');
+
+  gateway.getDepositStatus.mockResolvedValueOnce({ reference, status: 'SUCCESSFUL', amount: 6000 } as any);
+  const res = await webhook().send({ reference, amount: 6000, status: 'SUCCESSFUL' });
+  expect(res.status).toBe(200);
+
+  const attempt = await prisma.paymentAttempt.findFirstOrThrow({ where: { payment: { junaCheckoutId: initiated.body.data.checkoutId } } });
+  expect(attempt.status).toBe('FAILED');
+  expect(attempt.needsReview).toBe(true);
+  expect(attempt.reviewReason).toBe('LATE_SUCCESS_AFTER_FAILURE');
+  expect(await prisma.junaPurchase.findUnique({ where: { checkoutId: initiated.body.data.checkoutId } })).toBeNull();
+});
+
+test('mes pass affichent le nom et le type figés à l\'achat, jamais ceux de l\'offre modifiée depuis', async () => {
+  const reference = randomUUID();
+  gateway.requestToPay.mockResolvedValueOnce({ reference, status: 'SUCCESSFUL', amount: 6000 } as any);
+  gateway.getDepositStatus.mockResolvedValueOnce({ reference, status: 'SUCCESSFUL', amount: 6000 } as any);
+  const bought = await request(app).post(`/juna/offers/${offerId}/purchase`).set(auth(otherUserId)).send(purchaseBody());
+  expect(bought.body.data.status).toBe('SUCCESS');
+
+  await junaOfferService.update(offerId, { isActive: false });
+  await junaOfferService.update(offerId, { mealType: 'DINNER' });
+
+  const mine = await request(app).get('/juna/purchases/me').set(auth(otherUserId));
+  expect(mine.status).toBe(200);
+  const purchase = mine.body.data.find((p: { id: string }) => p.id === bought.body.data.purchaseId);
+  expect(purchase.checkout.mealTypeSnapshot).toBe('LUNCH');
+  expect(purchase.offer).toBeUndefined();
+
+  await junaOfferService.update(offerId, { mealType: 'LUNCH' });
+  await junaOfferService.update(offerId, { isActive: true });
 });
