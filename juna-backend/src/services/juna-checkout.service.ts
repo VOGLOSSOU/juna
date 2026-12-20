@@ -1,12 +1,19 @@
 import prisma from '@/config/database';
 import { Prisma } from '@prisma/client';
-import { ConflictError, ValidationError } from '@/utils/errors.util';
+import { ConflictError, NotFoundError, ValidationError } from '@/utils/errors.util';
 import { assertJunaOfferPublishable, lockJunaOffer } from './juna-offer.service';
 
 function assertSameRequest(checkout: { userId: string; offerId: string }, userId: string, offerId: string) {
   if (checkout.userId !== userId || checkout.offerId !== offerId) {
     throw new ConflictError('Ce jeton de requête ne correspond pas à cet achat.', 'JUNA_CHECKOUT_REQUEST_CONFLICT');
   }
+}
+
+export async function lockJunaCheckout(tx: Prisma.TransactionClient, id: string) {
+  await tx.$queryRaw`SELECT "id" FROM "juna_checkouts" WHERE "id" = ${id}::uuid FOR UPDATE`;
+  const checkout = await tx.junaCheckout.findUnique({ where: { id } });
+  if (!checkout) throw new NotFoundError('Achat Juna introuvable', 'JUNA_CHECKOUT_NOT_FOUND');
+  return checkout;
 }
 
 export class JunaCheckoutService {

@@ -73,6 +73,10 @@ export const purchaseJunaOfferSchema = z
   .strict();
 export type PurchaseJunaOfferDTO = z.infer<typeof purchaseJunaOfferSchema>;
 
+export const junaCheckoutIdParamSchema = z.object({
+  checkoutId: z.string().uuid('ID de paiement invalide'),
+});
+
 // --- Commande Juna (étend /orders) ---
 
 export const createJunaOrderSchema = z
