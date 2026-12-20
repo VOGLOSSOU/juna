@@ -2,6 +2,7 @@ import { Router } from 'express';
 import adminService from '@/services/admin.service';
 import providerService from '@/services/provider.service';
 import payoutService from '@/services/payout.service';
+import junaOfferService from '@/services/juna-offer.service';
 import subscriptionController from '@/controllers/subscription.controller';
 import { validate, validateQuery, validateParams } from '@/middlewares/validation.middleware';
 import { authenticate, requireRole } from '@/middlewares/auth.middleware';
@@ -15,6 +16,14 @@ import {
   orderIdParamSchema,
   confirmManualPayoutSchema,
 } from '@/validators/payout.validator';
+import {
+  createJunaOfferSchema,
+  updateJunaOfferSchema,
+  junaOfferIdParamSchema,
+  addJunaOfferItemSchema,
+  junaOfferItemParamSchema,
+  junaOfferListQuerySchema,
+} from '@/validators/juna.validator';
 
 const router = Router();
 
@@ -365,6 +374,130 @@ router.post(
       const { orderId } = req.params;
       await payoutService.adminTriggerPayout(orderId);
       res.json({ success: true, message: 'Versement déclenché', data: null });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+// ============================================
+// LE JUNA — offres (admin) — voir docs/le-juna.md
+// ============================================
+
+/**
+ * GET /api/v1/admin/juna-offers
+ * Lister les offres Juna (toutes, ou seulement les publiées)
+ * Accès: ADMIN uniquement
+ */
+router.get(
+  '/juna-offers',
+  authenticate,
+  requireRole(UserRole.ADMIN),
+  validateQuery(junaOfferListQuerySchema),
+  async (req: any, res: any, next: any) => {
+    try {
+      const includeInactive = req.query.includeInactive === true;
+      const result = await junaOfferService.list(includeInactive);
+      res.json({ success: true, message: 'Offres Juna récupérées', data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+/**
+ * POST /api/v1/admin/juna-offers
+ * Créer une offre Juna (prix, nombre de plats, type, durée, bonus promo)
+ * Accès: ADMIN uniquement
+ */
+router.post(
+  '/juna-offers',
+  authenticate,
+  requireRole(UserRole.ADMIN),
+  validate(createJunaOfferSchema),
+  async (req: any, res: any, next: any) => {
+    try {
+      const result = await junaOfferService.create(req.body);
+      res.status(201).json({ success: true, message: 'Offre Juna créée', data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+/**
+ * GET /api/v1/admin/juna-offers/:id
+ * Accès: ADMIN uniquement
+ */
+router.get(
+  '/juna-offers/:id',
+  authenticate,
+  requireRole(UserRole.ADMIN),
+  validateParams(junaOfferIdParamSchema),
+  async (req: any, res: any, next: any) => {
+    try {
+      const result = await junaOfferService.getById(req.params.id);
+      res.json({ success: true, message: 'Offre Juna récupérée', data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+/**
+ * PATCH /api/v1/admin/juna-offers/:id
+ * Accès: ADMIN uniquement
+ */
+router.patch(
+  '/juna-offers/:id',
+  authenticate,
+  requireRole(UserRole.ADMIN),
+  validateParams(junaOfferIdParamSchema),
+  validate(updateJunaOfferSchema),
+  async (req: any, res: any, next: any) => {
+    try {
+      const result = await junaOfferService.update(req.params.id, req.body);
+      res.json({ success: true, message: 'Offre Juna mise à jour', data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+/**
+ * POST /api/v1/admin/juna-offers/:id/items
+ * Ajouter un plat éligible (tous restos confondus) à l'offre
+ * Accès: ADMIN uniquement
+ */
+router.post(
+  '/juna-offers/:id/items',
+  authenticate,
+  requireRole(UserRole.ADMIN),
+  validateParams(junaOfferIdParamSchema),
+  validate(addJunaOfferItemSchema),
+  async (req: any, res: any, next: any) => {
+    try {
+      const result = await junaOfferService.addItem(req.params.id, req.body.mealId);
+      res.status(201).json({ success: true, message: 'Plat ajouté à l\'offre', data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+/**
+ * DELETE /api/v1/admin/juna-offers/:id/items/:mealId
+ * Accès: ADMIN uniquement
+ */
+router.delete(
+  '/juna-offers/:id/items/:mealId',
+  authenticate,
+  requireRole(UserRole.ADMIN),
+  validateParams(junaOfferItemParamSchema),
+  async (req: any, res: any, next: any) => {
+    try {
+      const result = await junaOfferService.removeItem(req.params.id, req.params.mealId);
+      res.json({ success: true, message: 'Plat retiré de l\'offre', data: result });
     } catch (error) {
       next(error);
     }

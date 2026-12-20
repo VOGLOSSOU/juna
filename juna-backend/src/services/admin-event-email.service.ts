@@ -51,6 +51,11 @@ export class AdminEventEmailService {
       const { order } = event;
       if (event.kind !== 'ORDER_ACTIVATED' && event.kind !== 'PAYOUT_SUCCEEDED')
         throw new Error('Invalid event kind');
+      // Ces deux événements ne sont aujourd'hui enqueue() que pour des
+      // commandes d'abonnement (voir order.service.ts activate() et le
+      // payout automatique par commande) — jamais pour une commande Juna,
+      // qui a son propre mécanisme d'alerte de lot.
+      if (!order.subscription) throw new Error('Missing subscription for admin event email');
       if (event.kind === 'ORDER_ACTIVATED' && !order.activatedAt)
         throw new Error('Missing activation');
       if (event.kind === 'PAYOUT_SUCCEEDED' && order.payout?.status !== 'SUCCESS')

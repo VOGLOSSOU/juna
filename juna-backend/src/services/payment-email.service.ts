@@ -31,8 +31,11 @@ const feexPayEmailSource = Prisma.sql`(
     AND "gatewayResponse"->>'reference' = "transactionId"
   )
 )`;
+// Explicitement limité aux paiements de commande d'abonnement : un paiement
+// d'achat de pass Juna (orderId vide, junaCheckoutId renseigné) a son propre
+// mécanisme d'alerte admin, avec un contenu différent (pas de resto unique).
 const pendingPaymentEmails = () => Prisma.sql`
-  ${feexPayEmailSource} AND "status" = 'SUCCESS' AND "adminEmailSentAt" IS NULL
+  ${feexPayEmailSource} AND "status" = 'SUCCESS' AND "adminEmailSentAt" IS NULL AND "orderId" IS NOT NULL
   AND ("adminEmailNextAttemptAt" IS NULL OR "adminEmailNextAttemptAt" <= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'))
 `;
 
@@ -59,6 +62,11 @@ export class PaymentEmailService {
           order: { include: { subscription: { include: { provider: true } } } },
         },
       });
+      // Garanti par le filtre SQL de la réservation ci-dessus (orderId IS NOT
+      // NULL) : ce chemin ne traite jamais un paiement d'achat de pass Juna.
+      if (!payment.order || !payment.order.subscription) {
+        throw new Error('Expected a subscription order payment');
+      }
       await sendAdminPaymentReceivedEmail(paymentEmailRecipient(), {
         paymentId: payment.id,
         reference: payment.transactionId ?? payment.id,

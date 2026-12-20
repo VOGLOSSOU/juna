@@ -21,11 +21,15 @@ enum UserRole {
 }
 
 enum OrderStatus {
-  PENDING // Commande créée, en attente de paiement
-  CONFIRMED // Paiement réussi, commande validée
-  ACTIVE // Commande activée par l'utilisateur (provider reçoit paiement)
-  COMPLETED // Commande terminée (retrait validé ou livraison confirmée)
-  CANCELLED // Annulée
+  PENDING // Commande créée, en attente de paiement (abonnement) OU commande
+  // Juna créée, crédit réservé, en attente d'acceptation par le resto — les
+  // deux partagent le même statut ici car l'annulation libre par le client
+  // y est autorisée dans les deux cas (cancel() existant)
+  CONFIRMED // Paiement réussi, commande d'abonnement validée — jamais utilisé pour une commande Juna
+  ACTIVE // Commande d'abonnement activée par l'utilisateur (provider reçoit paiement) — jamais utilisé pour une commande Juna
+  ACCEPTED // Commande Juna acceptée explicitement par le resto — jamais utilisé pour une commande d'abonnement
+  COMPLETED // Commande terminée (retrait/livraison validé pour un abonnement ; réception confirmée — par le client ou automatiquement à 8h — pour une commande Juna)
+  CANCELLED // Annulée (refus du resto, annulation client avant acceptation, ou annulation support après acceptation)
 }
 
 enum PaymentStatus {
@@ -122,6 +126,16 @@ enum SubscriptionCategory {
   VEGAN
   HALAL
   OTHER
+}
+
+// Trace durable de chaque mouvement de crédit d'un JunaPurchase — attribution
+// à l'achat, réservation à la commande, restitution sur refus/annulation.
+// Toujours positif ; le sens vient de `type`. La contrainte unique sur
+// (orderId, type) rend chaque réservation/restitution idempotente.
+enum CreditMovementType {
+  GRANTED
+  RESERVED
+  RESTORED
 }
 
 enum ProposalStatus {
@@ -235,6 +249,8 @@ model User {
   ticketMessages        TicketMessage[]
   favorites             Favorite[]
   activeSubscriptions   ActiveSubscription[]
+  junaCheckouts         JunaCheckout[]
+  junaPurchases         JunaPurchase[]
 
   @@index([email])
   @@index([phone])
@@ -310,6 +326,11 @@ model Meal {
   imageUrl       String?
   mealType       MealType
   isActive       Boolean       @default(true)
+  // Éléments inclus dans ce plat complet tel que le restaurant l'a composé et
+  // tarifé (ex. "plat + jus + dessert") — affichage seul, jamais des
+  // composants achetables séparément ni un prix additionnel. Forme :
+  // [{ label: string, quantity?: number }].
+  includedItems  Json?
   createdAt      DateTime      @default(now())
   updatedAt      DateTime      @updatedAt
 
@@ -318,6 +339,8 @@ model Meal {
   mealsInSubscriptions SubscriptionMeal[]
   pricings             MealPricing[]
   proposalMeals        SubscriptionProposalMeal[]
+  junaOfferItems       JunaOfferItem[]
+  junaOrders           Order[]
 
   @@index([providerId])
   @@index([mealType])
@@ -396,11 +419,16 @@ model SubscriptionMeal {
 model Order {
   id              String         @id @default(uuid()) @db.Uuid
   userId          String         @db.Uuid
-  subscriptionId  String         @db.Uuid
+  // Nullable : une commande Juna n'a pas d'abonnement — voir junaPurchaseId/
+  // mealId ci-dessous. Une commande vise soit l'un, soit l'autre, jamais les
+  // deux ni aucun (vérifié dans order.service.ts, pas en contrainte SQL).
+  subscriptionId  String?        @db.Uuid
   orderNumber     String         @unique
   amount          Float
   // Ce que le prestataire doit recevoir pour cette commande précise, figé à la
-  // création — ne change jamais, même si le prix de l'abonnement change après.
+  // création — ne change jamais, même si le prix de l'abonnement/du plat
+  // change après (pour Juna : prix du plat au moment de LA COMMANDE, jamais
+  // celui au moment de l'achat du pass).
   providerAmount  Float          @default(0)
   status          OrderStatus    @default(PENDING)
   deliveryMethod  DeliveryMethod
@@ -419,20 +447,45 @@ model Order {
   createdAt       DateTime       @default(now())
   updatedAt       DateTime       @updatedAt
 
+  // --- Champs spécifiques aux commandes Juna (tous null pour un abonnement) ---
+  junaPurchaseId      String?   @db.Uuid
+  mealId              String?   @db.Uuid
+  // Nom du plat figé à la commande — reste correct même si le resto renomme
+  // ou supprime le plat ensuite.
+  mealNameSnapshot    String?
+  // Posé quand le resto accepte explicitement la commande (étape distincte
+  // de la réception). Jamais déduit du statut ACTIVE, propre aux abonnements.
+  acceptedAt          DateTime?
+  refusedAt           DateTime?
+  cancelledAt         DateTime?
+  cancellationReason  String?
+  // Échéance d'auto-confirmation, calculée une seule fois à la création :
+  // createdAt + 8h, jamais recalculée depuis acceptedAt.
+  autoConfirmAt       DateTime?
+  receivedConfirmedAt DateTime?
+  // 'CLIENT' | 'AUTOMATIC' | 'SUPPORT' — qui a déclenché la confirmation de réception.
+  receivedConfirmedBy String?
+
   // Relations
   user               User                @relation(fields: [userId], references: [id])
-  subscription       Subscription        @relation(fields: [subscriptionId], references: [id])
+  subscription       Subscription?       @relation(fields: [subscriptionId], references: [id], onDelete: Restrict)
+  junaPurchase       JunaPurchase?       @relation(fields: [junaPurchaseId], references: [id])
+  meal               Meal?               @relation(fields: [mealId], references: [id])
   payment            Payment?
   payout             Payout?
+  payoutOrder        PayoutOrder?
   review             Review?
   tickets            SupportTicket[]
   activeSubscription ActiveSubscription?
   adminEmailEvents   AdminEmailEvent[]
+  creditMovements    JunaCreditMovement[]
 
   @@index([userId])
   @@index([subscriptionId])
   @@index([status])
   @@index([orderNumber])
+  @@index([junaPurchaseId])
+  @@index([status, autoConfirmAt])
   @@map("orders")
 }
 
@@ -455,7 +508,10 @@ model AdminEmailEvent {
 
 model Payment {
   id                      String        @id @default(uuid()) @db.Uuid
-  orderId                 String        @unique @db.Uuid
+  // Nullable : un paiement vise soit une commande d'abonnement (orderId),
+  // soit l'achat d'un pass Juna (junaCheckoutId), jamais les deux ni aucun.
+  orderId                 String?       @unique @db.Uuid
+  junaCheckoutId          String?       @unique @db.Uuid
   userId                  String        @db.Uuid
   amount                  Float
   currency                String        @default("XOF")
@@ -474,9 +530,10 @@ model Payment {
   updatedAt               DateTime      @updatedAt
 
   // Relations
-  order    Order            @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  user     User             @relation(fields: [userId], references: [id])
-  attempts PaymentAttempt[]
+  order        Order?            @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  junaCheckout JunaCheckout?     @relation(fields: [junaCheckoutId], references: [id], onDelete: Cascade)
+  user         User              @relation(fields: [userId], references: [id])
+  attempts     PaymentAttempt[]
 
   @@index([userId])
   @@index([status])
@@ -512,11 +569,15 @@ model PaymentAttempt {
 }
 
 model Payout {
-  id                        String         @id @default(uuid()) @db.Uuid
-  orderId                   String         @unique @db.Uuid
-  providerId                String         @db.Uuid
-  // Figé au moment de l'activation — jamais recalculé depuis le profil du
-  // prestataire, qui peut avoir changé entre temps.
+  id         String  @id @default(uuid()) @db.Uuid
+  // Nullable : un Payout d'abonnement garde orderId (comportement actuel
+  // inchangé, toujours 1:1 et automatique à l'activation). Un lot Juna laisse
+  // orderId vide et relie ses commandes via PayoutOrder — jamais les deux.
+  orderId    String? @unique @db.Uuid
+  providerId String  @db.Uuid
+  // Figé au moment de l'activation (abonnement) ou de la création du lot
+  // (Juna) — jamais recalculé depuis le profil du prestataire, qui peut
+  // avoir changé entre temps.
   amount                    Float
   // Null si le prestataire n'avait pas encore configuré son numéro au moment
   // de la tentative — le Payout existe quand même, pour rester visible/traçable.
@@ -524,7 +585,13 @@ model Payout {
   network                   PayoutNetwork?
   status                    PayoutStatus   @default(PENDING)
   mode                      PayoutMode     @default(AUTOMATIC)
+  // Référence FeexPay (virement électronique). Jamais utilisée pour un
+  // règlement MANUAL hors plateforme — voir manualReference/manualNote.
   reference                 String?        @unique
+  // Renseignés uniquement pour un règlement MANUAL (déjà payé hors
+  // plateforme) : référence/justificatif libres, jamais un appel FeexPay.
+  manualReference           String?
+  manualNote                String?        @db.Text
   gatewayResponse           Json?
   needsReview               Boolean        @default(false)
   reviewReason              String?
@@ -539,13 +606,157 @@ model Payout {
   updatedAt                 DateTime       @updatedAt
 
   // Relations
-  order    Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  provider Provider @relation(fields: [providerId], references: [id])
+  order        Order?        @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  provider     Provider      @relation(fields: [providerId], references: [id])
+  payoutOrders PayoutOrder[]
 
   @@index([providerId])
   @@index([status, lastCheckedAt])
   @@index([status, successEmailSentAt, successEmailNextAttemptAt], map: "payouts_success_email_pending_idx")
   @@map("payouts")
+}
+
+// ============================================
+// LE JUNA — pass multi-restos (voir docs/le-juna.md)
+// ============================================
+
+// Un pass proposé par Juna Eats (créé/édité en admin). Le prix et la
+// sélection de plats sont décidés par Juna Eats, jamais par les restos.
+model JunaOffer {
+  id            String   @id @default(uuid()) @db.Uuid
+  name          String
+  // Prix de vente du pass au client — indépendant du prix restaurant de
+  // chaque plat inclus.
+  price         Float
+  mealsIncluded Int
+  mealType      MealType // LUNCH ou DINNER (validé en zod, pas de contrainte enum dédiée)
+  validityDays  Int
+  // Figé au solde initial de chaque achat tant que la promo est active —
+  // jamais recalculé après coup sur un pass déjà vendu.
+  bonusMeals    Int      @default(0)
+  promoLabel    String?
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  items     JunaOfferItem[]
+  checkouts JunaCheckout[]
+  purchases JunaPurchase[]
+
+  @@index([isActive])
+  @@map("juna_offers")
+}
+
+// Les plats éligibles pour cette offre, tous restaurants confondus. Référence
+// directement un Meal complet du catalogue restaurant — jamais un assemblage
+// composé par l'administration.
+model JunaOfferItem {
+  id      String @id @default(uuid()) @db.Uuid
+  offerId String @db.Uuid
+  mealId  String @db.Uuid
+
+  offer JunaOffer @relation(fields: [offerId], references: [id], onDelete: Cascade)
+  meal  Meal      @relation(fields: [mealId], references: [id], onDelete: Cascade)
+
+  @@unique([offerId, mealId])
+  @@map("juna_offer_items")
+}
+
+// Intention d'achat d'un pass, créée AVANT l'appel FeexPay — même principe
+// que PaymentAttempt pour les paiements existants : la ligne existe avant
+// tout appel réseau, pour qu'une reprise après réponse perdue retrouve la
+// même intention plutôt que d'en créer une seconde.
+model JunaCheckout {
+  id              String        @id @default(uuid()) @db.Uuid
+  userId          String        @db.Uuid
+  offerId         String        @db.Uuid
+  // Jeton d'idempotence fourni par le client à chaque tentative d'achat —
+  // une reprise renvoie le même checkout plutôt que d'en créer un second.
+  clientRequestId String        @unique @db.Uuid
+  // Conditions figées au moment du checkout, jamais recalculées depuis
+  // l'offre après coup (une offre peut changer entre-temps).
+  amount                Float
+  mealsIncludedSnapshot Int
+  bonusMealsSnapshot    Int
+  validityDaysSnapshot  Int
+  status          PaymentStatus @default(PENDING)
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  user     User          @relation(fields: [userId], references: [id])
+  offer    JunaOffer     @relation(fields: [offerId], references: [id])
+  payment  Payment?
+  purchase JunaPurchase?
+
+  @@index([userId])
+  @@map("juna_checkouts")
+}
+
+// Un pass acquis après succès de paiement vérifié : son solde et sa
+// validité. Un seul JunaPurchase par checkout réussi, même après plusieurs
+// callbacks/reprises (contrainte unique sur checkoutId).
+model JunaPurchase {
+  id         String   @id @default(uuid()) @db.Uuid
+  userId     String   @db.Uuid
+  offerId    String   @db.Uuid
+  checkoutId String   @unique @db.Uuid
+  // mealsTotal = mealsIncludedSnapshot + bonusMealsSnapshot du checkout,
+  // figé à l'émission du pass.
+  mealsTotal     Int
+  mealsRemaining Int
+  // Date du paiement réussi vérifié (jamais la réception tardive d'un
+  // webhook) — la validité démarre ici, jamais à la première utilisation.
+  purchasedAt DateTime @default(now())
+  expiresAt   DateTime
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user            User                 @relation(fields: [userId], references: [id])
+  offer           JunaOffer            @relation(fields: [offerId], references: [id])
+  checkout        JunaCheckout         @relation(fields: [checkoutId], references: [id])
+  orders          Order[]
+  creditMovements JunaCreditMovement[]
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("juna_purchases")
+}
+
+// Trace durable et idempotente de chaque mouvement de crédit d'un pass.
+// La contrainte unique sur (orderId, type) empêche une double réservation ou
+// une double restitution pour la même commande (orderId est null pour les
+// mouvements GRANTED, qui ne sont pas liés à une commande).
+model JunaCreditMovement {
+  id         String             @id @default(uuid()) @db.Uuid
+  purchaseId String             @db.Uuid
+  orderId    String?            @db.Uuid
+  type       CreditMovementType
+  quantity   Int
+  createdAt  DateTime           @default(now())
+
+  purchase JunaPurchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  order    Order?       @relation(fields: [orderId], references: [id])
+
+  @@unique([orderId, type])
+  @@index([purchaseId])
+  @@map("juna_credit_movements")
+}
+
+// Jointure : un virement groupé Juna peut couvrir plusieurs commandes.
+// Chaque commande ne peut appartenir qu'à un seul lot (orderId unique).
+model PayoutOrder {
+  id       String @id @default(uuid()) @db.Uuid
+  payoutId String @db.Uuid
+  orderId  String @unique @db.Uuid
+  // Montant net figé pour cette commande précise dans ce lot — toujours égal
+  // à order.providerAmount au moment de la constitution du lot.
+  amount   Float
+
+  payout Payout @relation(fields: [payoutId], references: [id], onDelete: Cascade)
+  order  Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([payoutId])
+  @@map("payout_orders")
 }
 
 model CustomProposal {

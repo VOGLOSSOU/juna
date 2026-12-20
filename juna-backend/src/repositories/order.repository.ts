@@ -38,7 +38,7 @@ export class OrderRepository {
             businessName: string;
             user: { phone: string | null };
           };
-        };
+        } | null;
         payment: { id: string; status: string; amount: number; method: string } | null;
       })
     | null

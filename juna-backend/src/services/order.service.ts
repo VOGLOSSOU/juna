@@ -147,6 +147,13 @@ export class OrderService {
       throw new NotFoundError('Commande introuvable', ERROR_CODES.ORDER_NOT_FOUND);
     }
 
+    // Une commande Juna n'a pas de subscription — ses propres champs
+    // (mealNameSnapshot, junaPurchaseId, acceptedAt, ...) sont déjà portés
+    // directement par Order, rien à enrichir ici.
+    if (!order.subscription) {
+      return order;
+    }
+
     const { user, ...providerRest } = order.subscription.provider;
     return {
       ...order,
@@ -249,6 +256,15 @@ export class OrderService {
       if (order.status !== OrderStatus.CONFIRMED) {
         throw new ValidationError(
           'La commande doit être confirmée avant d\'être activée',
+          ERROR_CODES.INVALID_INPUT
+        );
+      }
+
+      // activate() ne concerne que les commandes d'abonnement — une commande
+      // Juna n'atteint jamais le statut CONFIRMED (voir juna-order.service.ts).
+      if (!order.subscriptionId) {
+        throw new ValidationError(
+          'Cette commande ne peut pas être activée de cette façon',
           ERROR_CODES.INVALID_INPUT
         );
       }
@@ -365,8 +381,28 @@ export class OrderService {
           'PAYMENT_CANCELLATION_REQUIRES_SUPPORT'
         );
       }
-      const cancelled = await tx.order.update({where: {id}, data: {status: OrderStatus.CANCELLED}});
-      await tx.subscription.update({where: {id: order.subscriptionId}, data: {subscriberCount: {decrement: 1}}});
+      const cancelled = await tx.order.update({
+        where: {id},
+        data: {
+          status: OrderStatus.CANCELLED,
+          cancelledAt: order.junaPurchaseId ? new Date() : undefined,
+          cancellationReason: order.junaPurchaseId ? 'CLIENT_BEFORE_ACCEPTANCE' : undefined,
+        },
+      });
+      if (order.subscriptionId) {
+        await tx.subscription.update({where: {id: order.subscriptionId}, data: {subscriberCount: {decrement: 1}}});
+      } else if (order.junaPurchaseId) {
+        // Commande Juna annulée avant acceptation : restitue le crédit une
+        // seule fois (contrainte unique sur (orderId, type) dans l'ancrage
+        // JunaCreditMovement, qui lève une erreur en cas de double appel).
+        await tx.junaCreditMovement.create({
+          data: { purchaseId: order.junaPurchaseId, orderId: order.id, type: 'RESTORED', quantity: 1 },
+        });
+        await tx.junaPurchase.update({
+          where: { id: order.junaPurchaseId },
+          data: { mealsRemaining: { increment: 1 } },
+        });
+      }
       return cancelled;
     });
   }
@@ -378,6 +414,11 @@ export class OrderService {
     const order = await orderRepository.findById(id);
     if (!order) {
       throw new NotFoundError('Commande introuvable', ERROR_CODES.ORDER_NOT_FOUND);
+    }
+    if (!order.subscriptionId) {
+      // Le QR de retrait/livraison est propre aux commandes d'abonnement ;
+      // une commande Juna n'en a pas (voir confirmation de réception côté client).
+      throw new ForbiddenError('Cette commande n\'a pas de QR code à régénérer', ERROR_CODES.FORBIDDEN);
     }
 
     const subscription = await subscriptionRepository.findById(order.subscriptionId);

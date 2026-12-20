@@ -190,6 +190,10 @@ export class PayoutService {
   async attemptPayout(payoutId: string) {
     const claimed = await prisma.$transaction(async (tx) => {
       const intent = await tx.payout.findUniqueOrThrow({ where: { id: payoutId } });
+      // Un versement par commande (automatique à l'activation, ou déclenché/
+      // confirmé manuellement par l'admin ci-dessous) reste propre aux
+      // abonnements — un lot Juna a son propre service (orderId vide ici).
+      if (!intent.orderId) throw new Error('Expected a single-order payout');
       await lockPaymentOrder(tx, intent.orderId);
       return tx.payout.updateMany({
         where: {
@@ -207,7 +211,7 @@ export class PayoutService {
       where: { id: payoutId },
       include: { order: true },
     });
-    if (!payout.phoneNumber || !payout.network) return;
+    if (!payout.phoneNumber || !payout.network || !payout.order || !payout.orderId) return;
 
     try {
       const initiation = await feexPayService.initiatePayout(payout.network, {
@@ -264,6 +268,10 @@ export class PayoutService {
   ) {
     const payout = await prisma.payout.findUniqueOrThrow({ where: { id: payoutId } });
     if (!isPending(payout.status)) return;
+    // Même garde que attemptPayout : ce chemin ne traite qu'un versement par
+    // commande d'abonnement, jamais un lot Juna (qui a son propre service).
+    const orderId = payout.orderId;
+    if (!orderId) throw new Error('Expected a single-order payout');
 
     const finalStatus: PayoutStatus | null =
       remote.status === 'SUCCESSFUL' ? 'SUCCESS' : remote.status === 'FAILED' ? 'FAILED' : null;
@@ -300,7 +308,7 @@ export class PayoutService {
         remote.callback_info !== undefined &&
         remote.callback_info !== null &&
         remote.callback_info !== '' &&
-        callbackValue(remote.callback_info) !== payout.orderId
+        callbackValue(remote.callback_info) !== orderId
       )
         reviewReason = 'CALLBACK_MISMATCH';
     }
@@ -327,7 +335,7 @@ export class PayoutService {
     // Transition conditionnelle : une seule exécution concurrente peut faire
     // gagner ce updateMany, donc un seul email de succès peut jamais partir.
     const applied = await prisma.$transaction(async (tx) => {
-      await lockPaymentOrder(tx, payout.orderId);
+      await lockPaymentOrder(tx, orderId);
       const changed = await tx.payout.updateMany({
         where: { id: payoutId, status: { in: PENDING_STATUSES }, reference: expectedReference },
         data: {
@@ -341,13 +349,13 @@ export class PayoutService {
         },
       });
       if (changed.count === 1 && finalStatus === 'SUCCESS') {
-        await adminEventEmailService.enqueue(tx, 'PAYOUT_SUCCEEDED', payout.orderId);
+        await adminEventEmailService.enqueue(tx, 'PAYOUT_SUCCEEDED', orderId);
       }
       return changed;
     });
     if (applied.count === 1 && finalStatus === 'SUCCESS') {
-      void adminEventEmailService.deliverForOrder('PAYOUT_SUCCEEDED', payout.orderId).catch(() => {
-        console.error('[Admin email] Payout alert deferred for order %s', payout.orderId);
+      void adminEventEmailService.deliverForOrder('PAYOUT_SUCCEEDED', orderId).catch(() => {
+        console.error('[Admin email] Payout alert deferred for order %s', orderId);
       });
       await this.deliverSuccessEmail(payoutId);
     }
@@ -380,6 +388,9 @@ export class PayoutService {
         where: { id: payoutId },
         include: { order: true, provider: { include: { user: true } } },
       });
+      // Cette méthode ne sert aujourd'hui que les versements par commande
+      // d'abonnement — un lot Juna aura son propre envoi, avec N commandes.
+      if (!payout.order) throw new Error('Expected a single-order payout');
       const sendEmail =
         payout.mode === 'MANUAL' ? sendManualPayoutConfirmedEmail : sendPayoutSuccessEmail;
       await sendEmail(payout.provider.user.email, payout.provider.user.name, {
@@ -411,6 +422,9 @@ export class PayoutService {
   async sendPendingSuccessEmails(limit = 50) {
     const payouts = await prisma.payout.findMany({
       where: {
+        // Un lot Juna (orderId vide) aura son propre envoi — jamais mélangé
+        // à celui des versements par commande d'abonnement.
+        orderId: { not: null },
         status: 'SUCCESS',
         successEmailSentAt: null,
         OR: [
@@ -420,12 +434,23 @@ export class PayoutService {
       },
       take: limit,
     });
-    for (const payout of payouts) await this.deliverSuccessEmail(payout.id);
+    for (const payout of payouts) {
+      await this.deliverSuccessEmail(payout.id).catch((error) =>
+        console.error(
+          '[Payout] Success email deferred for payout %s: %s',
+          payout.id,
+          errorMessage(error)
+        )
+      );
+    }
   }
 
   private async synchronize(payoutId: string) {
     const payout = await prisma.payout.findUniqueOrThrow({ where: { id: payoutId } });
     if (!isPending(payout.status)) return;
+    // reconcilePendingPayouts() ne sélectionne que des versements par
+    // commande (orderId non nul) — un lot Juna a sa propre réconciliation.
+    if (!payout.orderId) throw new Error('Expected a single-order payout');
 
     // Jamais tentée (ex. crash juste après l'activation, avant le déclenchement
     // immédiat) : on relance l'attempt normalement, la réclamation atomique
@@ -504,7 +529,8 @@ export class PayoutService {
       items: orders.map((order) => ({
         orderId: order.id,
         orderNumber: order.orderNumber,
-        subscriptionName: order.subscription.name,
+        // Garanti non nul par le filtre where (subscription: { providerId }) ci-dessus.
+        subscriptionName: order.subscription!.name,
         clientName: order.user.name,
         clientAmount: order.amount,
         providerAmount: order.providerAmount,
@@ -529,6 +555,10 @@ export class PayoutService {
 
     const where: Prisma.OrderWhereInput = {
       status: { in: ['ACTIVE', 'COMPLETED'] },
+      // Cette vue ne traite que le versement par commande d'abonnement — une
+      // commande Juna COMPLETED existe désormais aussi avec ces statuts, mais
+      // elle est réglée par lot via le service Juna, jamais ici.
+      subscriptionId: { not: null },
       ...(opts.needsAction
         ? { OR: [{ payout: null }, { payout: { status: { not: 'SUCCESS' } } }] }
         : {}),
@@ -566,11 +596,12 @@ export class PayoutService {
         orderId: order.id,
         orderNumber: order.orderNumber,
         orderStatus: order.status,
-        subscriptionName: order.subscription.name,
-        providerId: order.subscription.provider.id,
-        providerName: order.subscription.provider.businessName,
+        // Garanti non nul par le filtre where (subscriptionId: { not: null }) ci-dessus.
+        subscriptionName: order.subscription!.name,
+        providerId: order.subscription!.provider.id,
+        providerName: order.subscription!.provider.businessName,
         providerConfigured: !!(
-          order.subscription.provider.payoutPhoneNumber && order.subscription.provider.payoutNetwork
+          order.subscription!.provider.payoutPhoneNumber && order.subscription!.provider.payoutNetwork
         ),
         clientName: order.user.name,
         clientAmount: order.amount,
@@ -590,8 +621,8 @@ export class PayoutService {
             order.providerAmount >= 50 &&
             Number.isSafeInteger(order.providerAmount) &&
             !!(
-              order.subscription.provider.payoutPhoneNumber &&
-              order.subscription.provider.payoutNetwork
+              order.subscription!.provider.payoutPhoneNumber &&
+              order.subscription!.provider.payoutNetwork
             ),
           canConfirmManual: canConfirmManualPayout(order.payout),
         },
@@ -615,6 +646,14 @@ export class PayoutService {
       if (!['ACTIVE', 'COMPLETED'].includes(order.status)) {
         throw new ValidationError(
           "Cette commande n'est pas éligible à un versement.",
+          'ORDER_NOT_ELIGIBLE'
+        );
+      }
+      // Une commande Juna (COMPLETED) se règle par lot, jamais via ce chemin
+      // par commande unique — voir le service de versement Juna.
+      if (!order.subscription) {
+        throw new ValidationError(
+          "Cette commande n'est pas un abonnement : utilisez le pilotage des lots Juna.",
           'ORDER_NOT_ELIGIBLE'
         );
       }
@@ -671,6 +710,14 @@ export class PayoutService {
           'ORDER_NOT_ELIGIBLE'
         );
       }
+      // Une commande Juna (COMPLETED) se règle par lot, jamais via ce chemin
+      // par commande unique — voir le service de versement Juna.
+      if (!order.subscription) {
+        throw new ValidationError(
+          "Cette commande n'est pas un abonnement : utilisez le pilotage des lots Juna.",
+          'ORDER_NOT_ELIGIBLE'
+        );
+      }
       if (!Number.isSafeInteger(order.providerAmount) || order.providerAmount < 50) {
         throw new ValidationError(
           'Le montant à envoyer doit être entier et au moins égal à 50 FCFA.',
@@ -721,6 +768,9 @@ export class PayoutService {
     try {
       const payouts = await prisma.payout.findMany({
         where: {
+          // Un lot Juna (orderId vide) a sa propre réconciliation — jamais
+          // mélangé à celle des versements par commande d'abonnement.
+          orderId: { not: null },
           status: { in: PENDING_STATUSES },
           createdAt: { lte: new Date(Date.now() - 60000) },
           OR: [{ lastCheckedAt: null }, { lastCheckedAt: { lte: new Date(Date.now() - 60000) } }],

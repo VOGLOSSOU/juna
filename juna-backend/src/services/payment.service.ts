@@ -38,7 +38,10 @@ async function notifyConfirmed(orderId: string) {
       subscription: { include: { provider: { include: { user: true } } } },
     },
   });
-  if (!order) return;
+  // Cette confirmation ne concerne que le paiement d'une commande
+  // d'abonnement — une commande Juna est déjà payée via son pass, elle ne
+  // passe jamais par ce chemin.
+  if (!order || !order.subscription) return;
   const provider = order.subscription.provider.user;
   await Promise.allSettled([
     sendOrderConfirmedEmail(order.user.email, order.user.name, {
@@ -156,8 +159,12 @@ export class PaymentService {
       where: { id: attemptId },
       include: { payment: true },
     });
+    // Ce service ne gère que les paiements de commande d'abonnement — un
+    // paiement d'achat de pass Juna (orderId vide) a son propre service.
+    const orderId = initial.payment.orderId;
+    if (!orderId) throw new Error('Expected a subscription order payment');
     return prisma.$transaction(async (tx) => {
-      await lockPaymentOrder(tx, initial.payment.orderId);
+      await lockPaymentOrder(tx, orderId);
       const attempt = await tx.paymentAttempt.findUniqueOrThrow({ where: { id: attemptId } });
       if (attempt.reference && attempt.reference !== reference) {
         throw new ConflictError(
@@ -189,8 +196,12 @@ export class PaymentService {
       where: { id: attemptId },
       include: { payment: true },
     });
+    // Ce service ne gère que les paiements de commande d'abonnement — un
+    // paiement d'achat de pass Juna (orderId vide) a son propre service.
+    const orderId = initial.payment.orderId;
+    if (!orderId) throw new Error('Expected a subscription order payment');
     const result = await prisma.$transaction(async (tx) => {
-      await lockPaymentOrder(tx, initial.payment.orderId);
+      await lockPaymentOrder(tx, orderId);
       const attempt = await tx.paymentAttempt.findUniqueOrThrow({ where: { id: attemptId } });
       const callback = callbackValue(remote.callback_info);
       const mismatch =
@@ -244,11 +255,11 @@ export class PaymentService {
       });
       if (finalStatus !== PaymentStatus.SUCCESS || changed.count !== 1) return { confirmed: false };
       const confirmed = await tx.order.updateMany({
-        where: { id: initial.payment.orderId, status: OrderStatus.PENDING },
+        where: { id: orderId, status: OrderStatus.PENDING },
         data: { status: OrderStatus.CONFIRMED },
       });
       if (!confirmed.count) {
-        const order = await tx.order.findUniqueOrThrow({ where: { id: initial.payment.orderId } });
+        const order = await tx.order.findUniqueOrThrow({ where: { id: orderId } });
         if (order.status === OrderStatus.CANCELLED) {
           await tx.paymentAttempt.update({
             where: { id: attemptId },
@@ -274,11 +285,11 @@ export class PaymentService {
       // Only the transaction that changes PENDING -> CONFIRMED sends notifications.
       // Notification outages must not make a confirmed payment look failed.
       try {
-        await notifyConfirmed(initial.payment.orderId);
+        await notifyConfirmed(orderId);
       } catch {
         console.error(
           '[Payment] Confirmation notification failed for order %s',
-          initial.payment.orderId
+          orderId
         );
       }
     }
