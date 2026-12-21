@@ -609,6 +609,10 @@ model Payout {
   // plateforme) : référence/justificatif libres, jamais un appel FeexPay.
   manualReference           String?
   manualNote                String?        @db.Text
+  // Identité de l'admin ayant déclenché (TRIGGERED) ou confirmé (MANUAL) ce
+  // versement — exigé pour les lots Juna, jamais renseigné pour un versement
+  // automatique par commande d'abonnement.
+  adminActorId              String?        @db.Uuid
   gatewayResponse           Json?
   needsReview               Boolean        @default(false)
   reviewReason              String?

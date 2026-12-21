@@ -3,6 +3,7 @@ import adminService from '@/services/admin.service';
 import providerService from '@/services/provider.service';
 import payoutService from '@/services/payout.service';
 import junaOfferService from '@/services/juna-offer.service';
+import junaPayoutLotService from '@/services/juna-payout-lot.service';
 import subscriptionController from '@/controllers/subscription.controller';
 import { validate, validateQuery, validateParams } from '@/middlewares/validation.middleware';
 import { authenticate, requireRole } from '@/middlewares/auth.middleware';
@@ -23,6 +24,11 @@ import {
   addJunaOfferItemSchema,
   junaOfferItemParamSchema,
   junaOfferListQuerySchema,
+  createJunaPayoutLotSchema,
+  junaPayoutLotIdParamSchema,
+  junaPayoutLotProviderParamSchema,
+  junaPayoutLotListQuerySchema,
+  confirmManualJunaPayoutLotSchema,
 } from '@/validators/juna.validator';
 
 const router = Router();
@@ -498,6 +504,134 @@ router.delete(
     try {
       const result = await junaOfferService.removeItem(req.params.id, req.params.mealId);
       res.json({ success: true, message: 'Plat retiré de l\'offre', data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+// ============================================
+// LE JUNA — lots de versement (admin) — voir docs/le-juna.md §3.6/§3.13
+// ============================================
+
+/**
+ * GET /api/v1/admin/juna-payout-lots/due/:providerId
+ * Commandes reçues, non bloquées et pas encore affectées à un lot, pour ce
+ * restaurant — avec le total net dû. Aperçu seulement, jamais le total envoyé.
+ * Accès: ADMIN uniquement
+ */
+router.get(
+  '/juna-payout-lots/due/:providerId',
+  authenticate,
+  requireRole(UserRole.ADMIN),
+  validateParams(junaPayoutLotProviderParamSchema),
+  async (req: any, res: any, next: any) => {
+    try {
+      const result = await junaPayoutLotService.listDue(req.params.providerId);
+      res.json({ success: true, message: 'Commandes dues récupérées', data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+/**
+ * POST /api/v1/admin/juna-payout-lots
+ * Constitue un lot pour un restaurant à partir des commandes effectivement
+ * dues en base, jamais d'une liste/un total fourni par le frontend.
+ * Accès: ADMIN uniquement
+ */
+router.post(
+  '/juna-payout-lots',
+  authenticate,
+  requireRole(UserRole.ADMIN),
+  validate(createJunaPayoutLotSchema),
+  async (req: any, res: any, next: any) => {
+    try {
+      const result = await junaPayoutLotService.createLot(req.body.providerId);
+      res.status(201).json({ success: true, message: 'Lot Juna créé', data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+/**
+ * GET /api/v1/admin/juna-payout-lots
+ * Liste des lots Juna (filtrable par restaurant).
+ * Accès: ADMIN uniquement
+ */
+router.get(
+  '/juna-payout-lots',
+  authenticate,
+  requireRole(UserRole.ADMIN),
+  validateQuery(junaPayoutLotListQuerySchema),
+  async (req: any, res: any, next: any) => {
+    try {
+      const { providerId, page, limit } = req.query;
+      const result = await junaPayoutLotService.listLots({ providerId, page, limit });
+      res.json({ success: true, message: 'Lots Juna récupérés', data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+/**
+ * GET /api/v1/admin/juna-payout-lots/:id
+ * Détail d'un lot : commandes couvertes, montants figés, statut.
+ * Accès: ADMIN uniquement
+ */
+router.get(
+  '/juna-payout-lots/:id',
+  authenticate,
+  requireRole(UserRole.ADMIN),
+  validateParams(junaPayoutLotIdParamSchema),
+  async (req: any, res: any, next: any) => {
+    try {
+      const result = await junaPayoutLotService.getLotById(req.params.id);
+      res.json({ success: true, message: 'Lot Juna récupéré', data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+/**
+ * POST /api/v1/admin/juna-payout-lots/:id/trigger
+ * Déclenche réellement le virement FeexPay pour ce lot.
+ * Accès: ADMIN uniquement
+ */
+router.post(
+  '/juna-payout-lots/:id/trigger',
+  authenticate,
+  requireRole(UserRole.ADMIN),
+  validateParams(junaPayoutLotIdParamSchema),
+  async (req: any, res: any, next: any) => {
+    try {
+      await junaPayoutLotService.triggerLot(req.params.id, req.user.id);
+      res.json({ success: true, message: 'Versement du lot déclenché', data: null });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+/**
+ * POST /api/v1/admin/juna-payout-lots/:id/confirm-manual
+ * Enregistre un règlement déjà effectué hors plateforme — n'envoie aucun argent.
+ * Accès: ADMIN uniquement
+ */
+router.post(
+  '/juna-payout-lots/:id/confirm-manual',
+  authenticate,
+  requireRole(UserRole.ADMIN),
+  validateParams(junaPayoutLotIdParamSchema),
+  validate(confirmManualJunaPayoutLotSchema),
+  async (req: any, res: any, next: any) => {
+    try {
+      const result = await junaPayoutLotService.confirmManualLot(req.params.id, req.user.id, req.body);
+      res.json({ success: true, message: 'Règlement manuel du lot confirmé', data: result });
     } catch (error) {
       next(error);
     }

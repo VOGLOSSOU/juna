@@ -9,6 +9,7 @@ import adminEventEmailService from '@/services/admin-event-email.service';
 import qrestoPaymentService from '@/modules/qresto/services/payment.service';
 import junaPurchaseService from '@/services/juna-purchase.service';
 import junaOrderService from '@/services/juna-order.service';
+import junaPayoutLotService from '@/services/juna-payout-lot.service';
 
 /**
  * Job cron pour nettoyer les abonnements actifs expirés
@@ -115,6 +116,15 @@ export const startCronJobs = () => {
       await junaOrderService.autoConfirmDue();
     } catch (error) {
       logError('Juna order auto-confirmation failed', error);
+    }
+  }, { timezone: 'UTC' });
+  // Resume only lots explicitly authorized by an admin. This does not
+  // constitute a daily automatic payout or create new lots.
+  cron.schedule('* * * * *', async () => {
+    try {
+      await junaPayoutLotService.reconcilePendingLots();
+    } catch (error) {
+      logError('Juna payout lot reconciliation failed', error);
     }
   }, { timezone: 'UTC' });
   logInfo('Cron jobs started successfully');

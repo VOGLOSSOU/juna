@@ -379,3 +379,11 @@ Le partage éventuel d'un même plat entre plusieurs offres peut être pris en c
 **Sélection du cron** : exclure les blocages, les acceptations tardives et tout historique de ticket dès la requête, avant `take`. Trier par échéance puis ID et revérifier sous verrou. Ainsi, 100 tickets bloqués n'occupent pas indéfiniment les 100 places du lot. L'historique de ticket protège aussi les anciennes lignes insérées avant le nouveau parcours API.
 
 La migration `20261221010000_juna_receipt_and_claim_holds` pose les blocages conservateurs sur les anciennes acceptations tardives et les commandes Juna ayant un historique de support, sans modifier le cycle des abonnements. Les écrans clients et admin devront ensuite être branchés à ces routes ; cette livraison reste backend uniquement. Le pilotage des lots de versement reste la prochaine étape.
+
+### 3.14 Réconciliation des lots autorisés par l'admin
+
+Le démarrage des jobs enregistre désormais `junaPayoutLotService.reconcilePendingLots()` toutes les minutes, fuseau UTC, avec isolation des erreurs. Il ne constitue pas de nouveaux lots et ignore les lots créés mais non encore décidés par l'admin (`MANUAL` en attente).
+
+Seuls les lots explicitement autorisés en `TRIGGERED` sont repris : une intention encore jamais envoyée peut effectuer son premier envoi après le crash ; une tentative déjà en `PROCESSING` ou au résultat incertain est recherchée dans l'historique et vérifiée par statut, sans nouvel appel d'envoi. Cela ne rétablit pas un reversement automatique du soir.
+
+Avant la première émission, la reprise revérifie les commandes et leurs blocages sous verrou. Les actions de déclenchement et de confirmation extérieure relisent aussi le lot après avoir verrouillé ses commandes puis le lot lui-même, afin qu'une ancienne lecture ne puisse pas écraser un envoi en cours ou un règlement déjà confirmé.

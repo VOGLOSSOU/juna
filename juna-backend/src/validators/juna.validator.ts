@@ -122,10 +122,26 @@ export const junaPayoutLotIdParamSchema = z.object({
   id: z.string().uuid('ID de lot invalide'),
 });
 
+export const junaPayoutLotProviderParamSchema = z.object({
+  providerId: z.string().uuid('ID de prestataire invalide'),
+});
+
+export const junaPayoutLotListQuerySchema = z
+  .object({
+    providerId: z.string().uuid('ID de prestataire invalide').optional(),
+    page: z.coerce.number().int().min(1).max(21474836).default(1),
+    limit: z.coerce.number().int().min(1).max(50).default(20),
+  })
+  .strict();
+
 export const confirmManualJunaPayoutLotSchema = z
   .object({
     amount: z.number().int().max(2147483647).positive().optional(),
-    reference: z.string().trim().min(1).max(200).optional(),
+    // Justificatif obligatoire pour un règlement hors plateforme (jamais un appel FeexPay).
+    reference: z.string().trim().min(1).max(200),
     note: z.string().trim().max(500).optional(),
   })
   .strict();
+export type ConfirmManualJunaPayoutLotDTO = z.infer<typeof confirmManualJunaPayoutLotSchema>;
+
+export type CreateJunaPayoutLotDTO = z.infer<typeof createJunaPayoutLotSchema>;
