@@ -1,3 +1,4 @@
+import { cleanupJunaFixtureEmails } from './helpers/juna-email-cleanup';
 import { randomUUID } from 'crypto';
 import prisma from '@/config/database';
 import feexPayService, { FeexPayRequestError } from '@/services/feexpay.service';
@@ -79,6 +80,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  await cleanupJunaFixtureEmails([clientUserId], [providerId]);
   await prisma.payoutOrder.deleteMany({ where: { order: { userId: clientUserId } } });
   await prisma.payout.deleteMany({ where: { providerId } });
   await prisma.order.deleteMany({ where: { userId: clientUserId } });

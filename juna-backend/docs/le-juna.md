@@ -412,3 +412,10 @@ Un règlement manuel doit correspondre exactement à la somme des lignes du lot 
 - Si l'indisponibilité empêche réellement l'usage du pass : le support dispose d'une nouvelle décision de résolution de réclamation, `EXTEND_VALIDITY` (prolongation en jours, requise dans la décision), qui recule `expiresAt` depuis son échéance actuelle, jamais depuis aujourd'hui, sans confirmer ni annuler la commande à l'origine de la réclamation. Remplacement accepté par le client et remboursement restent à documenter clairement puis à implémenter avant d'être promis à un client — aucun des deux n'est construit par cette livraison.
 
 Routes ajoutées : `GET /juna/purchases/:id` (propriétaire uniquement, mêmes droits figés que `/me`, enrichis de la disponibilité).
+
+
+### Renforcement des montants et du traitement des prolongations
+
+- Les contraintes SQL des lignes Juna imposent des francs CFA entiers entre 0 et 2 147 483 647 inclus. Elles excluent explicitement, par leurs bornes, les montants négatifs, `NaN`, `Infinity` et `-Infinity`. Les règles métier peuvent imposer un minimum supérieur à zéro selon l'opération. Les lignes d'abonnement conservent leur comportement existant. Aucune donnée financière n'est arrondie automatiquement par la migration.
+- La prolongation est limitée à un entier de 1 à 365 jours, validé aussi au niveau service. Son audit conserve le nombre de jours et les échéances avant/après. Rejouer la même résolution ne prolonge pas une seconde fois.
+- Une résolution `EXTEND_VALIDITY` conserve les blocages de la commande ; le support peut ensuite la résoudre explicitement par `CONFIRM_RECEIVED` ou `CANCEL_ORDER`, avec les contrôles habituels sur la réception, les réclamations et les versements. Cette seconde décision ne modifie plus l'échéance du pass.

@@ -1,3 +1,4 @@
+import { cleanupJunaFixtureEmails } from './helpers/juna-email-cleanup';
 import { randomUUID } from 'crypto';
 import express from 'express';
 import request from 'supertest';
@@ -97,6 +98,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  await cleanupJunaFixtureEmails([userId, otherUserId], [providerId]);
   await prisma.junaCreditMovement.deleteMany({ where: { purchase: { userId: { in: [userId, otherUserId] } } } });
   await prisma.junaPurchase.deleteMany({ where: { userId: { in: [userId, otherUserId] } } });
   await prisma.paymentAttempt.deleteMany({ where: { payment: { junaCheckout: { userId: { in: [userId, otherUserId] } } } } });

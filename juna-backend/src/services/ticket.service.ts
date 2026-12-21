@@ -1,5 +1,5 @@
 import prisma from '@/config/database';
-import { ConflictError, ForbiddenError, NotFoundError } from '@/utils/errors.util';
+import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '@/utils/errors.util';
 import { lockPaymentOrder } from '@/utils/payment-lock.util';
 import { restoreReservedCreditsOnce } from '@/utils/juna-credit.util';
 import { completeJunaReceipt } from '@/utils/juna-receipt.util';
@@ -49,6 +49,9 @@ export class TicketService {
 
   async resolve(id: string, actorId: string, role: string, data: ResolveJunaTicketDTO) {
     if (!admin(role)) throw new ForbiddenError('Accès refusé', 'FORBIDDEN');
+    if (data.action === 'EXTEND_VALIDITY' && (!Number.isInteger(data.extensionDays) || data.extensionDays! < 1 || data.extensionDays! > 365)) {
+      throw new ValidationError('La prolongation doit être un nombre entier de 1 à 365 jours.', 'INVALID_EXTENSION_DAYS');
+    }
     const initial = await prisma.supportTicket.findUnique({ where: { id } });
     if (!initial?.orderId) throw new NotFoundError('Réclamation Juna introuvable', 'TICKET_NOT_FOUND');
     return prisma.$transaction(async tx => {
@@ -58,13 +61,15 @@ export class TicketService {
       const order = await tx.order.findUniqueOrThrow({ where: { id: initial.orderId! } });
       if (!order.junaPurchaseId) throw new NotFoundError('Réclamation Juna introuvable', 'TICKET_NOT_FOUND');
       if (ticket.resolution) {
-        if (ticket.resolution !== data.action && ticket.resolution !== 'NO_ORDER_CHANGE') throw new ConflictError('Cette réclamation a déjà une décision.', 'TICKET_ALREADY_RESOLVED');
+        const followsExtension = ticket.resolution === 'EXTEND_VALIDITY' && ['CONFIRM_RECEIVED', 'CANCEL_ORDER'].includes(data.action);
+        if (ticket.resolution !== data.action && ticket.resolution !== 'NO_ORDER_CHANGE' && !followsExtension) throw new ConflictError('Cette réclamation a déjà une décision.', 'TICKET_ALREADY_RESOLVED');
         if (ticket.resolution === data.action) return ticket;
       }
       if (data.action !== 'NO_ORDER_CHANGE') {
         const other = await tx.supportTicket.count({ where: { orderId: order.id, id: { not: id }, status: { in: [...activeStatuses] } } });
         if (other) throw new ConflictError('Traitez les autres réclamations ouvertes avant cette décision.', 'JUNA_ORDER_CLAIM_BLOCKING');
       }
+      let extensionAudit: { extensionDays: number; previousExpiresAt: string; expiresAt: string } | undefined;
       if (data.action === 'CONFIRM_RECEIVED') {
         await completeJunaReceipt(tx, order, 'SUPPORT');
         // Explicit administrative decision, including a hold raised after receipt.
@@ -87,10 +92,9 @@ export class TicketService {
         // qu'il restait au client. Ne confirme ni n'annule cette commande :
         // ses blocages restent en place, à traiter par une autre décision.
         const purchase = await lockJunaPurchase(tx, order.junaPurchaseId);
-        await tx.junaPurchase.update({
-          where: { id: purchase.id },
-          data: { expiresAt: new Date(purchase.expiresAt.getTime() + data.extensionDays! * 86400000) },
-        });
+        const expiresAt = new Date(purchase.expiresAt.getTime() + data.extensionDays! * 86400000);
+        extensionAudit = { extensionDays: data.extensionDays!, previousExpiresAt: purchase.expiresAt.toISOString(), expiresAt: expiresAt.toISOString() };
+        await tx.junaPurchase.update({ where: { id: purchase.id }, data: { expiresAt } });
         await tx.order.update({ where: { id: order.id }, data: {
           junaAutoConfirmBlockedAt: order.junaAutoConfirmBlockedAt ?? new Date(),
           junaAutoConfirmBlockReason: order.junaAutoConfirmBlockReason ?? 'CLAIM',
@@ -107,7 +111,7 @@ export class TicketService {
       await tx.ticketMessage.create({ data: {
         ticketId: id, senderId: actorId,
         message: `Décision du support : ${data.action}. ${data.note}`,
-        attachments: { kind: 'JUNA_CLAIM_DECISION', action: data.action },
+        attachments: { kind: 'JUNA_CLAIM_DECISION', action: data.action, ...(extensionAudit ?? {}) },
       } });
       return tx.supportTicket.update({ where: { id }, data: {
         status: 'RESOLVED', resolvedAt: new Date(), resolvedBy: actorId,

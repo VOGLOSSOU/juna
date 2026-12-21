@@ -1,3 +1,4 @@
+import { cleanupJunaFixtureEmails } from './helpers/juna-email-cleanup';
 import { randomUUID } from 'crypto';
 import express from 'express';
 import request from 'supertest';
@@ -98,6 +99,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  await cleanupJunaFixtureEmails([clientUserId], [providerId, otherProviderId]);
   await prisma.supportTicket.deleteMany({ where: { userId: clientUserId } });
   await prisma.junaCreditMovement.deleteMany({ where: { purchase: { userId: clientUserId } } });
   await prisma.order.deleteMany({ where: { userId: clientUserId } });
@@ -653,16 +655,19 @@ test('un plat devenu indisponible est signalé sur le pass, reste figé dans les
 
 test('un retrait décidé par Juna (retiré de l\'offre) ne change ni la disponibilité ni les droits d\'un pass déjà acheté', async () => {
   const purchase = await makePurchase(clientUserId);
-  await junaOfferService.removeItem(offerId, otherMealId).catch(() => {}); // otherMealId jamais ajouté : no-op défensif
   await junaOfferService.addItem(offerId, otherMealId);
-  await junaOfferService.removeItem(offerId, otherMealId);
-  const mine = await junaPurchaseService.getById(purchase.id, clientUserId);
-  const items = mine.checkout.itemsSnapshot as Array<{ mealId: string; available: boolean }>;
-  // otherMealId n'a jamais fait partie de CE pass (acheté avant l'ajout) : seul mealId doit y figurer.
-  expect(items.some((i) => i.mealId === otherMealId)).toBe(false);
-  expect(items.find((i) => i.mealId === mealId)?.available).toBe(true);
-  const order = await junaOrderService.create(clientUserId, orderInput({ junaPurchaseId: purchase.id }));
-  expect(order.status).toBe('PENDING');
+  try {
+    await junaOfferService.removeItem(offerId, mealId);
+    const mine = await junaPurchaseService.getById(purchase.id, clientUserId);
+    const items = mine.checkout.itemsSnapshot as Array<{ mealId: string; available: boolean }>;
+    expect(items.find((i) => i.mealId === mealId)?.available).toBe(true);
+    expect(items.some((i) => i.mealId === otherMealId)).toBe(false);
+    const order = await junaOrderService.create(clientUserId, orderInput({ junaPurchaseId: purchase.id }));
+    expect(order.status).toBe('PENDING');
+  } finally {
+    await junaOfferService.addItem(offerId, mealId);
+    await junaOfferService.removeItem(offerId, otherMealId);
+  }
 });
 
 test('les montants Juna doivent être des entiers en base, jamais ceux des abonnements', async () => {
@@ -678,4 +683,27 @@ test('les montants Juna doivent être des entiers en base, jamais ceux des abonn
   } });
   expect((await prisma.order.findUniqueOrThrow({ where: { id: subOrder.id } })).amount).toBe(1234.56);
   await prisma.order.delete({ where: { id: subOrder.id } });
+});
+
+
+test.each([undefined, 0, -1, 1.5, 366, NaN, Infinity])('le service refuse une prolongation invalide (%s) sans modifier le pass', async extensionDays => {
+  const { order, purchase } = await acceptedOrder();
+  const ticket = await ticketService.create(clientUserId, claimData(order.id));
+  await expect(ticketService.resolve(ticket.id, adminUserId, 'ADMIN', { action: 'EXTEND_VALIDITY', note: 'Test', extensionDays }))
+    .rejects.toMatchObject({ code: 'INVALID_EXTENSION_DAYS' });
+  expect((await prisma.junaPurchase.findUniqueOrThrow({ where: { id: purchase.id } })).expiresAt).toEqual(purchase.expiresAt);
+});
+
+test.each(['CONFIRM_RECEIVED', 'CANCEL_ORDER'] as const)('une prolongation autorise ensuite une décision %s sans prolonger une deuxième fois', async action => {
+  const { order, purchase } = await acceptedOrder();
+  const ticket = await ticketService.create(clientUserId, claimData(order.id));
+  await ticketService.resolve(ticket.id, adminUserId, 'ADMIN', { action: 'EXTEND_VALIDITY', note: 'Prolongation', extensionDays: 7 });
+  const extended = await prisma.junaPurchase.findUniqueOrThrow({ where: { id: purchase.id } });
+  const audit = await prisma.ticketMessage.findFirstOrThrow({ where: { ticketId: ticket.id } });
+  expect(audit.attachments).toMatchObject({ extensionDays: 7, previousExpiresAt: purchase.expiresAt.toISOString(), expiresAt: extended.expiresAt.toISOString() });
+  await ticketService.resolve(ticket.id, adminUserId, 'ADMIN', { action, note: 'Décision finale' });
+  const updated = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
+  expect(updated.status).toBe(action === 'CONFIRM_RECEIVED' ? 'COMPLETED' : 'CANCELLED');
+  expect(updated.junaPayoutBlockedAt).toBeNull();
+  expect((await prisma.junaPurchase.findUniqueOrThrow({ where: { id: purchase.id } })).expiresAt).toEqual(extended.expiresAt);
 });
