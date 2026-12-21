@@ -8,9 +8,16 @@ export const createTicketSchema = z.object({
   description: z.string().trim().min(3).max(4000),
 }).strict();
 export const resolveTicketSchema = z.object({
-  action: z.enum(['NO_ORDER_CHANGE', 'CONFIRM_RECEIVED', 'CANCEL_ORDER']),
+  action: z.enum(['NO_ORDER_CHANGE', 'CONFIRM_RECEIVED', 'CANCEL_ORDER', 'EXTEND_VALIDITY']),
   note: z.string().trim().min(3).max(2000),
-}).strict();
+  // Jours ajoutés à l'échéance actuelle du pass (jamais depuis aujourd'hui) —
+  // requis uniquement pour une prolongation.
+  extensionDays: z.number().int().min(1).max(365).optional(),
+}).strict().superRefine((data, ctx) => {
+  if (data.action === 'EXTEND_VALIDITY' && data.extensionDays === undefined) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['extensionDays'], message: 'Nombre de jours de prolongation requis.' });
+  }
+});
 export const ticketListQuery = z.object({
   page: z.coerce.number().int().min(1).max(21474836).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20),

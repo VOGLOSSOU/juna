@@ -6,6 +6,7 @@ import { validateBody, validateParams } from '@/middlewares/validation.middlewar
 import {
   junaOfferIdParamSchema,
   junaCheckoutIdParamSchema,
+  junaPurchaseIdParamSchema,
   junaOrderIdParamSchema,
   purchaseJunaOfferSchema,
   createJunaOrderSchema,
@@ -40,6 +41,13 @@ router.get(
 );
 
 router.get('/purchases/me', authenticate, junaController.listMyPurchases.bind(junaController));
+
+router.get(
+  '/purchases/:id',
+  authenticate,
+  validateParams(junaPurchaseIdParamSchema),
+  junaController.getPurchaseById.bind(junaController)
+);
 
 // Commandes Juna. L'annulation libre avant acceptation réutilise la route
 // existante DELETE /orders/:id (orderService.cancel), inchangée.

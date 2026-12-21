@@ -61,6 +61,16 @@ export class JunaController {
       next(err);
     }
   }
+
+  async getPurchaseById(req: Request, res: Response, next: NextFunction) {
+    try {
+      if (!req.user) throw new UnauthorizedError();
+      const purchase = await junaPurchaseService.getById(req.params.id, req.user.id);
+      res.status(200).json({ success: true, data: purchase });
+    } catch (err) {
+      next(err);
+    }
+  }
 }
 
 export default new JunaController();

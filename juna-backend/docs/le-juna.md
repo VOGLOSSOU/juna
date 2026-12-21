@@ -318,8 +318,8 @@ Les décisions confirmées en section 2 ne sont pas à redemander. En particulie
 **Précisions encore nécessaires** :
 
 1. **Acceptation après huit heures** : le garde-fou conservateur de la première version est implémenté (§3.13) : commande acceptée mais réception uniquement explicite, sans nouvelle échéance automatique. Une éventuelle autre politique commerciale pourra être décidée plus tard.
-2. **Changement de composition** : la hausse de prix est tranchée (prix actuel pour la nouvelle commande). Le retrait d'un jus/dessert promis dans un pass déjà vendu reste distinct : décider information du client, remplacement ou traitement support. Les commandes déjà passées restent figées.
-3. **Résolution d'une réclamation** : actions explicites implémentées pour la première version (§3.13) : clôture sans changement de commande, réception confirmée par le support ou annulation avant réception avec restitution. Aucun remboursement automatique d'un repas déjà reçu ou reversé n'est ajouté.
+2. **Changement de composition** : la hausse de prix est tranchée (prix actuel pour la nouvelle commande). Le retrait d'un plat est désormais tranché et implémenté (§3.15) : un retrait décidé par Juna ne concerne que les prochains achats, un plat devenu indisponible/supprimé par le restaurant est signalé sans jamais consommer de crédit, et une indisponibilité réellement bloquante passe par une décision support explicite (prolongation implémentée ; remplacement et remboursement restent à documenter puis construire avant d'être promis à un client). Les commandes déjà passées restent figées.
+3. **Résolution d'une réclamation** : actions explicites implémentées pour la première version (§3.13, étendues en §3.15) : clôture sans changement de commande, réception confirmée par le support, annulation avant réception avec restitution, ou prolongation de la validité du pass. Aucun remboursement automatique d'un repas déjà reçu ou reversé n'est ajouté.
 
 **Paramètres techniques/fonctionnels proposés mais pas encore validés** :
 
@@ -401,3 +401,14 @@ Avant la première émission, la reprise revérifie les commandes et leurs bloca
 ### Précisions sur le règlement des lots
 
 Un règlement manuel doit correspondre exactement à la somme des lignes du lot ; aucun règlement partiel ne solde le lot. La date `attemptStartedAt` est enregistrée lors du passage en `PROCESSING`, juste avant l'appel réseau. La recherche dans l'historique FeexPay et le délai d'incertitude utilisent cette date, même si le lot a été constitué plusieurs jours avant. Une tentative historique incertaine sans date d'initiation ni référence est signalée `INITIATION_TIME_UNKNOWN`, sans nouvel envoi automatique. Une nouvelle tentative explicitement autorisée après un rejet certain reçoit une nouvelle date d'initiation.
+
+### 3.15 Montants Juna en entiers, disponibilité des plats et prolongation du pass
+
+**Montants entiers** : `orders`, `payments` et `payouts` sont partagées avec les abonnements (encore en `Float`) et ne sont pas converties. Une contrainte `CHECK` scope la règle aux seules lignes Juna (`junaPurchaseId`/`junaCheckoutId` non nul pour orders/payments, `orderId` nul pour un lot) : tout montant Juna non entier est refusé à l'écriture, sans jamais contraindre ni arrondir une ligne d'abonnement. Migration `20261221040000_juna_integer_amounts`, vérifiée sans donnée existante en violation avant application. Une migration séparée pour l'historique des abonnements reste à préparer après vérification de leurs données, hors de ce lot de travail.
+
+**Retrait d'un plat** :
+- Décidé par Juna (retiré de l'offre) : ne concerne que les prochains achats. `itemsSnapshot` reste la seule source des droits d'un pass déjà acheté ; retirer un plat de l'offre courante ne le retire jamais des pass déjà vendus et n'affecte jamais sa disponibilité réelle.
+- Devenu indisponible ou supprimé par le restaurant (plat désactivé ou retiré de son catalogue) : `GET /juna/purchases/me` et `GET /juna/purchases/:id` signalent chaque plat du pass avec `available` (recalculé depuis le `Meal` réel, jamais depuis l'offre). La commande d'un plat indisponible est refusée (`JUNA_MEAL_UNAVAILABLE`) avant toute réservation de crédit.
+- Si l'indisponibilité empêche réellement l'usage du pass : le support dispose d'une nouvelle décision de résolution de réclamation, `EXTEND_VALIDITY` (prolongation en jours, requise dans la décision), qui recule `expiresAt` depuis son échéance actuelle, jamais depuis aujourd'hui, sans confirmer ni annuler la commande à l'origine de la réclamation. Remplacement accepté par le client et remboursement restent à documenter clairement puis à implémenter avant d'être promis à un client — aucun des deux n'est construit par cette livraison.
+
+Routes ajoutées : `GET /juna/purchases/:id` (propriétaire uniquement, mêmes droits figés que `/me`, enrichis de la disponibilité).

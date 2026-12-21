@@ -3,6 +3,7 @@ import { ConflictError, ForbiddenError, NotFoundError } from '@/utils/errors.uti
 import { lockPaymentOrder } from '@/utils/payment-lock.util';
 import { restoreReservedCreditsOnce } from '@/utils/juna-credit.util';
 import { completeJunaReceipt } from '@/utils/juna-receipt.util';
+import { lockJunaPurchase } from './juna-order.service';
 import type { CreateJunaTicketDTO, ResolveJunaTicketDTO, TicketListDTO } from '@/validators/ticket.validator';
 
 const admin = (role: string) => role === 'ADMIN' || role === 'SUPER_ADMIN';
@@ -80,6 +81,21 @@ export class TicketService {
           junaPayoutBlockedAt: null,
         } });
         await restoreReservedCreditsOnce(tx, order);
+      } else if (data.action === 'EXTEND_VALIDITY') {
+        // Prolonge depuis l'échéance actuelle du pass, jamais depuis
+        // aujourd'hui — une indisponibilité ne doit jamais raccourcir ce
+        // qu'il restait au client. Ne confirme ni n'annule cette commande :
+        // ses blocages restent en place, à traiter par une autre décision.
+        const purchase = await lockJunaPurchase(tx, order.junaPurchaseId);
+        await tx.junaPurchase.update({
+          where: { id: purchase.id },
+          data: { expiresAt: new Date(purchase.expiresAt.getTime() + data.extensionDays! * 86400000) },
+        });
+        await tx.order.update({ where: { id: order.id }, data: {
+          junaAutoConfirmBlockedAt: order.junaAutoConfirmBlockedAt ?? new Date(),
+          junaAutoConfirmBlockReason: order.junaAutoConfirmBlockReason ?? 'CLAIM',
+          junaPayoutBlockedAt: order.junaPayoutBlockedAt ?? new Date(),
+        } });
       } else {
         // Closing alone must keep the order off automatic receipt and payouts.
         await tx.order.update({ where: { id: order.id }, data: {

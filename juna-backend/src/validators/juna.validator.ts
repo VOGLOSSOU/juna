@@ -77,6 +77,10 @@ export const junaCheckoutIdParamSchema = z.object({
   checkoutId: z.string().uuid('ID de paiement invalide'),
 });
 
+export const junaPurchaseIdParamSchema = z.object({
+  id: z.string().uuid('ID de pass invalide'),
+});
+
 // --- Commande Juna (étend /orders) ---
 
 export const createJunaOrderSchema = z

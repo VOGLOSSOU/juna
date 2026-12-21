@@ -331,13 +331,55 @@ export class JunaPurchaseService {
   // l'offre peut être modifiée après coup (prix, mealType, composition) sans
   // jamais changer ce que ce pass déjà acheté donne réellement droit.
   async listForUser(userId: string) {
-    return prisma.junaPurchase.findMany({
+    const purchases = await prisma.junaPurchase.findMany({
       where: { userId },
       orderBy: { purchasedAt: 'desc' },
       include: {
         checkout: { select: { offerNameSnapshot: true, mealTypeSnapshot: true, itemsSnapshot: true } },
       },
     });
+    return this.withItemAvailability(purchases);
+  }
+
+  async getById(purchaseId: string, userId: string) {
+    const purchase = await prisma.junaPurchase.findUnique({
+      where: { id: purchaseId },
+      include: {
+        checkout: { select: { offerNameSnapshot: true, mealTypeSnapshot: true, itemsSnapshot: true } },
+      },
+    });
+    if (!purchase || purchase.userId !== userId) throw new NotFoundError('Pass Juna introuvable', 'JUNA_PURCHASE_NOT_FOUND');
+    const [withAvailability] = await this.withItemAvailability([purchase]);
+    return withAvailability;
+  }
+
+  // Un plat retiré de l'offre après l'achat reste commandable tant qu'il est
+  // réellement disponible au restaurant : la disponibilité affichée ne dépend
+  // que du plat lui-même (actif, restaurant approuvé), jamais de la liste
+  // actuelle de l'offre. Un plat devenu indisponible/supprimé est signalé
+  // ici, sans jamais modifier les droits figés (itemsSnapshot) ni les crédits.
+  private async withItemAvailability<T extends { checkout: { itemsSnapshot: Prisma.JsonValue } }>(purchases: T[]) {
+    const mealIds = new Set<string>();
+    for (const purchase of purchases) {
+      const items = (purchase.checkout.itemsSnapshot as Array<{ mealId: string }> | null) ?? [];
+      for (const item of items) mealIds.add(item.mealId);
+    }
+    const meals = mealIds.size
+      ? await prisma.meal.findMany({
+          where: { id: { in: [...mealIds] } },
+          select: { id: true, isActive: true, provider: { select: { status: true } } },
+        })
+      : [];
+    const available = new Map(meals.map((meal) => [meal.id, meal.isActive && meal.provider.status === 'APPROVED']));
+    return purchases.map((purchase) => ({
+      ...purchase,
+      checkout: {
+        ...purchase.checkout,
+        itemsSnapshot: ((purchase.checkout.itemsSnapshot as Array<Record<string, unknown>> | null) ?? []).map(
+          (item) => ({ ...item, available: available.get(item.mealId as string) ?? false })
+        ),
+      },
+    }));
   }
 
   async getStatus(checkoutId: string, userId: string) {
