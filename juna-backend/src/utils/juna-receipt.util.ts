@@ -1,3 +1,4 @@
+import { enqueueJunaReceipt } from '@/services/juna-event.service';
 import { Order, Prisma } from '@prisma/client';
 import { ConflictError } from './errors.util';
 
@@ -12,8 +13,10 @@ export async function completeJunaReceipt(
     throw new ConflictError('Cette commande ne peut pas être confirmée reçue.', 'JUNA_ORDER_NOT_ACCEPTED');
   }
   const now = new Date();
-  return tx.order.update({ where: { id: order.id }, data: {
+  const completed = await tx.order.update({ where: { id: order.id }, data: {
     status: 'COMPLETED', completedAt: now, receivedConfirmedAt: now,
     receivedConfirmedBy: source, junaPayoutBlockedAt: null,
   } });
+  await enqueueJunaReceipt(tx, order.id);
+  return completed;
 }

@@ -1,4 +1,5 @@
 import prisma from '@/config/database';
+import { enqueueJunaPayout } from './juna-event.service';
 import { Prisma, Payout, PayoutStatus } from '@prisma/client';
 import feexPayService, {
   callbackValue,
@@ -159,7 +160,7 @@ export class JunaPayoutLotService {
       if (!payout.phoneNumber || !payout.network) {
         throw new ValidationError("Le prestataire n'a pas configuré de numéro de réception.", 'PROVIDER_PAYOUT_NOT_CONFIGURED');
       }
-      return tx.payout.update({ where: { id }, data: { mode: 'TRIGGERED', status: 'PENDING', adminActorId } });
+      return tx.payout.update({ where: { id }, data: { mode: 'TRIGGERED', status: 'PENDING', adminActorId, needsReview: false, reviewReason: null, gatewayResponse: Prisma.DbNull } });
     });
     await this.attemptLotPayout(claimed.id);
   }
@@ -174,11 +175,15 @@ export class JunaPayoutLotService {
         );
       }
       await this.assertLotStillEligible(tx, payout.payoutOrders.map((po) => po.orderId));
-      const finalAmount = data.amount ?? Math.round(payout.amount);
+      const expectedAmount = payout.payoutOrders.reduce((sum, item) => sum + item.amount, 0);
+      const finalAmount = data.amount ?? expectedAmount;
+      if (finalAmount !== expectedAmount || payout.amount !== expectedAmount) {
+        throw new ValidationError("Le montant doit correspondre au total intégral du lot.", 'JUNA_PAYOUT_AMOUNT_MISMATCH');
+      }
       if (!Number.isSafeInteger(finalAmount) || finalAmount <= 0) {
         throw new ValidationError('Précisez un montant entier strictement positif réellement versé.', 'INVALID_PAYOUT_AMOUNT');
       }
-      return tx.payout.update({
+      const settled = await tx.payout.update({
         where: { id },
         data: {
           status: 'SUCCESS',
@@ -192,6 +197,8 @@ export class JunaPayoutLotService {
           adminActorId,
         },
       });
+      await enqueueJunaPayout(tx, id);
+      return settled;
     });
   }
 
@@ -211,7 +218,7 @@ export class JunaPayoutLotService {
       await this.assertLotStillEligible(tx, orderIds);
       return tx.payout.updateMany({
         where: { id: payoutId, status: 'PENDING', mode: 'TRIGGERED', reference: null, gatewayResponse: { equals: Prisma.DbNull } },
-        data: { status: 'PROCESSING' },
+        data: { status: 'PROCESSING', attemptStartedAt: new Date() },
       });
     });
     if (claimed.count === 0) return;
@@ -311,17 +318,20 @@ export class JunaPayoutLotService {
       });
       return;
     }
-    await prisma.payout.updateMany({
-      where: { id: payoutId, status: { in: PENDING_STATUSES }, reference: expectedReference },
-      data: {
-        reference: remote.reference,
-        gatewayResponse: json(remote),
-        lastCheckedAt: new Date(),
-        needsReview: finalStatus === 'FAILED',
-        reviewReason: finalStatus === 'FAILED' ? 'PAYOUT_REJECTED' : null,
-        status: finalStatus,
-        ...(finalStatus === 'SUCCESS' ? { paidAt: new Date() } : {}),
-      },
+    await prisma.$transaction(async tx => {
+      const changed = await tx.payout.updateMany({
+        where: { id: payoutId, status: { in: PENDING_STATUSES }, reference: expectedReference },
+        data: {
+          reference: remote.reference,
+          gatewayResponse: json(remote),
+          lastCheckedAt: new Date(),
+          needsReview: finalStatus === 'FAILED',
+          reviewReason: finalStatus === 'FAILED' ? 'PAYOUT_REJECTED' : null,
+          status: finalStatus,
+          ...(finalStatus === 'SUCCESS' ? { paidAt: new Date() } : {}),
+        },
+      });
+      if (changed.count === 1 && finalStatus === 'SUCCESS') await enqueueJunaPayout(tx, payoutId);
     });
   }
 
@@ -345,15 +355,19 @@ export class JunaPayoutLotService {
 
     let reference = payout.reference;
     if (!reference) {
+      if (!payout.attemptStartedAt) {
+        await prisma.payout.updateMany({ where: { id: payoutId, status: 'PROCESSING', reference: null }, data: { needsReview: true, reviewReason: 'INITIATION_TIME_UNKNOWN' } });
+        return;
+      }
       try {
-        reference = await feexPayService.findPayoutReference(payout.id, payout.createdAt);
+        reference = await feexPayService.findPayoutReference(payout.id, payout.attemptStartedAt);
       } catch (error) {
         console.warn('[JunaPayoutLot] History lookup failed for lot %s: %s', payoutId, errorMessage(error));
         return;
       }
     }
     if (!reference) {
-      if (Date.now() - payout.createdAt.getTime() > 10 * 60000) {
+      if (Date.now() - (payout.attemptStartedAt?.getTime() ?? Date.now()) > 10 * 60000) {
         await prisma.payout.update({
           where: { id: payoutId },
           data: { needsReview: true, reviewReason: 'INITIATION_OUTCOME_UNKNOWN' },

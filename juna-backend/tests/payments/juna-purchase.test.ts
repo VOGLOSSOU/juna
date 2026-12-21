@@ -143,6 +143,8 @@ test('un achat confirmé immédiatement émet le pass avec le solde et l\'expira
 
   const checkout = await prisma.junaCheckout.findUniqueOrThrow({ where: { id: res.body.data.checkoutId } });
   expect(checkout.status).toBe('SUCCESS');
+  expect(await prisma.junaEmailDelivery.count({ where: { eventKey: { startsWith: `JUNA_PURCHASE:${checkout.id}:` } } })).toBe(2);
+  expect(await prisma.notification.count({ where: { eventKey: `JUNA_PURCHASE:${checkout.id}:${purchase.userId}` } })).toBe(1);
 });
 
 test('rejouer le même jeton client après succès ne rappelle jamais FeexPay et renvoie le même pass', async () => {

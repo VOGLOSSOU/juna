@@ -616,6 +616,7 @@ model Payout {
   gatewayResponse           Json?
   needsReview               Boolean        @default(false)
   reviewReason              String?
+  attemptStartedAt          DateTime?
   lastCheckedAt             DateTime?
   paidAt                    DateTime?
   // Reprise de l'email de succès en cas de panne, même mécanisme que
@@ -931,7 +932,22 @@ model TicketMessage {
   @@map("ticket_messages")
 }
 
+model JunaEmailDelivery {
+  id String @id @default(uuid()) @db.Uuid
+  eventKey String @unique
+  email String
+  title String
+  message String @db.Text
+  sentAt DateTime?
+  claimToken String? @db.Uuid
+  nextAttemptAt DateTime?
+  createdAt DateTime @default(now())
+  @@index([sentAt, nextAttemptAt])
+  @@map("juna_email_deliveries")
+}
+
 model Notification {
+  eventKey String? @unique
   id        String           @id @default(uuid()) @db.Uuid
   userId    String           @db.Uuid
   type      NotificationType

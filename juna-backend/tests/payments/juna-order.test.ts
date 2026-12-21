@@ -360,6 +360,8 @@ test('le client confirme la réception : commande terminée, idempotent, jamais 
   expect(confirmed.receivedConfirmedAt).not.toBeNull();
 
   const replay = await junaOrderService.confirmReceived(order.id, clientUserId);
+  expect(await prisma.junaEmailDelivery.count({ where: { eventKey: { startsWith: `JUNA_RECEIPT:${order.id}:` } } })).toBe(3);
+  expect(await prisma.notification.count({ where: { eventKey: { startsWith: `JUNA_RECEIPT:${order.id}:` } } })).toBe(2);
   expect(replay.receivedConfirmedAt).toEqual(confirmed.receivedConfirmedAt);
   await expect(junaOrderService.confirmReceived(order.id, randomUUID())).rejects.toMatchObject({ code: 'FORBIDDEN' });
 });

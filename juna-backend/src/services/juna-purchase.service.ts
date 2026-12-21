@@ -1,3 +1,4 @@
+import { enqueueJunaPurchase } from './juna-event.service';
 import { randomUUID } from 'crypto';
 import { PaymentStatus, Prisma } from '@prisma/client';
 import prisma from '@/config/database';
@@ -221,6 +222,7 @@ export class JunaPurchaseService {
         });
       }
       await tx.junaCheckout.update({ where: { id: checkoutId }, data: { status: PaymentStatus.SUCCESS } });
+      await enqueueJunaPurchase(tx, checkoutId);
       return { purchase };
     });
     if (result.mismatch)

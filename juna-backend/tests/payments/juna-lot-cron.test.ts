@@ -1,3 +1,4 @@
+jest.mock('@/services/juna-event.service', () => ({ __esModule: true, default: { processPending: jest.fn().mockResolvedValue(undefined) } }));
 import cron from 'node-cron';
 import { startCronJobs } from '@/jobs/cron.jobs';
 import lotService from '@/services/juna-payout-lot.service';

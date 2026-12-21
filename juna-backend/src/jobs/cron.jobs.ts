@@ -1,3 +1,4 @@
+import junaEventService from '@/services/juna-event.service';
 import cron from 'node-cron';
 import prisma from '@/config/database';
 import emailVerificationCodeRepository from '@/repositories/emailVerificationCode.repository';
@@ -75,7 +76,7 @@ export const startCronJobs = () => {
   cleanupExpiredOtpCodes();
   const sendPaymentEmails = async () => {
     try {
-      await Promise.all([paymentEmailService.processPending(), adminEventEmailService.processPending()]);
+      await Promise.all([paymentEmailService.processPending(), adminEventEmailService.processPending(), junaEventService.processPending()]);
     } catch (error) {
       logError('Payment email delivery failed', error);
     }

@@ -623,3 +623,19 @@ export async function sendAdminEventEmail(email: string, event: AdminEventEmail)
     throw error;
   }
 }
+
+/** Throw on failure so the durable Juna outbox can retry independently. */
+export async function sendJunaEventEmail(email: string, event: { id: string; title: string; message: string }) {
+  if (!process.env.BREVO_API_KEY?.trim()) throw new Error('BREVO_API_KEY is required');
+  try {
+    await brevo.transactionalEmails.sendTransacEmail({
+      sender: SENDER, to: [{ email }], subject: `${event.title} - Juna Eats`,
+      htmlContent: layout(escapeEmailHtml(event.title), `${heading(escapeEmailHtml(event.title))}${paragraph(escapeEmailHtml(event.message))}`),
+      headers: { idempotencyKey: event.id }, tags: ['juna-business-event'],
+    }, { timeoutInSeconds: 20, maxRetries: 0 });
+  } catch (error) {
+    const body = (error as { body?: { code?: string; message?: string } }).body;
+    if (body?.code === 'duplicate_parameter' && /idempotency/i.test(body.message ?? '')) return;
+    throw error;
+  }
+}

@@ -1,6 +1,6 @@
 import { randomUUID } from 'crypto';
 import prisma from '@/config/database';
-import feexPayService from '@/services/feexpay.service';
+import feexPayService, { FeexPayRequestError } from '@/services/feexpay.service';
 import junaOfferService from '@/services/juna-offer.service';
 import checkoutService from '@/services/juna-checkout.service';
 import junaPayoutLotService from '@/services/juna-payout-lot.service';
@@ -150,6 +150,7 @@ test('triggerLot envoie réellement le virement, vérifie le succès, et un reje
   expect(settled.mode).toBe('TRIGGERED');
   expect(settled.adminActorId).toBe(adminId);
   expect(settled.paidAt).not.toBeNull();
+  expect(await prisma.junaEmailDelivery.count({ where: { eventKey: { startsWith: `JUNA_PAYOUT:${lot.id}:` } } })).toBe(2);
   expect(gateway.initiatePayout).toHaveBeenCalledTimes(1);
   expect(gateway.initiatePayout.mock.calls[0][1]).toMatchObject({ amount: 2200, phoneNumber: '2290166000000' });
 
@@ -263,4 +264,61 @@ test('manual confirmation cannot overwrite an in-flight FeexPay send', async () 
   const saved = await prisma.payout.findUniqueOrThrow({ where: { id: lot.id } });
   expect(saved.status).toBe('SUCCESS');
   expect(saved.mode).toBe('TRIGGERED');
+});
+
+test('manual settlement rejects partial and excessive amounts without erasing the debt', async () => {
+  await makeCompletedOrder(950);
+  const lot = await junaPayoutLotService.createLot(providerId);
+  for (const amount of [1, lot.amount + 1]) {
+    await expect(junaPayoutLotService.confirmManualLot(lot.id, adminId, { amount, reference: 'INVALID' }))
+      .rejects.toMatchObject({ code: 'JUNA_PAYOUT_AMOUNT_MISMATCH' });
+  }
+  expect((await prisma.payout.findUniqueOrThrow({ where: { id: lot.id } })).status).toBe('PENDING');
+  expect(await prisma.junaEmailDelivery.count({ where: { eventKey: { startsWith: `JUNA_PAYOUT:${lot.id}:` } } })).toBe(0);
+  await junaPayoutLotService.confirmManualLot(lot.id, adminId, { amount: lot.amount, reference: 'EXACT' });
+  expect(await prisma.junaEmailDelivery.count({ where: { eventKey: { startsWith: `JUNA_PAYOUT:${lot.id}:` } } })).toBe(2);
+  expect(await prisma.notification.count({ where: { eventKey: `JUNA_PAYOUT:${lot.id}:${providerUserId}` } })).toBe(1);
+});
+
+test('history lookup uses the real initiation time even for a lot created days earlier', async () => {
+  await makeCompletedOrder(950);
+  const lot = await junaPayoutLotService.createLot(providerId);
+  await prisma.payout.update({ where: { id: lot.id }, data: { createdAt: new Date(Date.now() - 7 * 86400000) } });
+  const before = Date.now();
+  gateway.initiatePayout.mockRejectedValueOnce(new Error('Ambiguous network timeout'));
+  await junaPayoutLotService.triggerLot(lot.id, adminId);
+  const started = await prisma.payout.findUniqueOrThrow({ where: { id: lot.id } });
+  expect(started.attemptStartedAt!.getTime()).toBeGreaterThanOrEqual(before);
+  gateway.findPayoutReference.mockResolvedValue(null);
+  await junaPayoutLotService.reconcilePendingLots();
+  expect(gateway.findPayoutReference).toHaveBeenCalledWith(lot.id, started.attemptStartedAt);
+  expect((await prisma.payout.findUniqueOrThrow({ where: { id: lot.id } })).attemptStartedAt).toEqual(started.attemptStartedAt);
+  expect(gateway.initiatePayout).toHaveBeenCalledTimes(1);
+});
+
+test('legacy ambiguous lot without initiation time requires review without another transfer', async () => {
+  await makeCompletedOrder(950);
+  const lot = await junaPayoutLotService.createLot(providerId);
+  await prisma.payout.update({ where: { id: lot.id }, data: { mode: 'TRIGGERED', status: 'PROCESSING', createdAt: new Date(Date.now() - 120000) } });
+  await junaPayoutLotService.reconcilePendingLots();
+  expect((await prisma.payout.findUniqueOrThrow({ where: { id: lot.id } })).reviewReason).toBe('INITIATION_TIME_UNKNOWN');
+  expect(gateway.initiatePayout).not.toHaveBeenCalled();
+});
+
+
+test('an explicit retry after a certain rejection starts a new attempt and can settle the same lot', async () => {
+  await makeCompletedOrder(950);
+  const lot = await junaPayoutLotService.createLot(providerId);
+  gateway.initiatePayout.mockRejectedValueOnce(new FeexPayRequestError(true, { status: 400 }));
+  await junaPayoutLotService.triggerLot(lot.id, adminId);
+  expect((await prisma.payout.findUniqueOrThrow({ where: { id: lot.id } })).status).toBe('FAILED');
+  await prisma.payout.update({ where: { id: lot.id }, data: { attemptStartedAt: new Date(0) } });
+  const reference = randomUUID();
+  gateway.initiatePayout.mockResolvedValueOnce({ reference, status: 'PENDING' } as any);
+  gateway.getPayoutStatus.mockResolvedValueOnce({ reference, status: 'SUCCESSFUL', amount: lot.amount, phoneNumber: '2290166000000', callback_info: lot.id } as any);
+  await junaPayoutLotService.triggerLot(lot.id, adminId);
+  const settled = await prisma.payout.findUniqueOrThrow({ where: { id: lot.id } });
+  expect(settled.status).toBe('SUCCESS');
+  expect(settled.attemptStartedAt!.getTime()).toBeGreaterThan(0);
+  expect(gateway.initiatePayout).toHaveBeenCalledTimes(2);
 });

@@ -387,3 +387,17 @@ Le démarrage des jobs enregistre désormais `junaPayoutLotService.reconcilePend
 Seuls les lots explicitement autorisés en `TRIGGERED` sont repris : une intention encore jamais envoyée peut effectuer son premier envoi après le crash ; une tentative déjà en `PROCESSING` ou au résultat incertain est recherchée dans l'historique et vérifiée par statut, sans nouvel appel d'envoi. Cela ne rétablit pas un reversement automatique du soir.
 
 Avant la première émission, la reprise revérifie les commandes et leurs blocages sous verrou. Les actions de déclenchement et de confirmation extérieure relisent aussi le lot après avoir verrouillé ses commandes puis le lot lui-même, afin qu'une ancienne lecture ne puisse pas écraser un envoi en cours ou un règlement déjà confirmé.
+
+### Notifications et emails Juna
+
+- Achat confirmé : notification du client et emails client/admin. Aucun restaurant n'est destinataire d'un achat de pass multi-restaurants.
+- Réception confirmée (client, automatique ou support) : notifications client/restaurant et emails client/restaurant/admin. Le message distingue la réception du repas du règlement effectif.
+- Lot réglé : notification restaurant et emails restaurant/admin, après confirmation FeexPay ou déclaration manuelle. Le montant, le mode, la référence et les commandes concernées sont précisés.
+- Les notifications et les livraisons d'emails sont enregistrées dans la transaction de l'événement. Une clé unique évite de les recréer sur rejeu. Aucun appel Brevo n'est réalisé dans la transaction financière.
+- La file `juna_email_deliveries` est reprise au démarrage puis toutes les 15 minutes, sans log si elle est vide. Chaque destinataire dispose de son propre bail et de sa propre reprise. La clé d'idempotence Brevo reste la même sur les reprises, dans la fenêtre garantie par Brevo.
+- Configuration existante : `PAYMENT_NOTIFICATIONS_ENABLED=true`, `BREVO_API_KEY`, `BREVO_SENDER_EMAIL`, `BREVO_SENDER_NAME`. L'adresse admin vient de `PAYMENT_NOTIFICATION_EMAIL`, par défaut `n969601@gmail.com`. Les notifications dans l'application restent actives lorsque l'envoi d'emails est désactivé.
+- Cette migration ne renvoie pas rétroactivement les événements antérieurs à son déploiement.
+
+### Précisions sur le règlement des lots
+
+Un règlement manuel doit correspondre exactement à la somme des lignes du lot ; aucun règlement partiel ne solde le lot. La date `attemptStartedAt` est enregistrée lors du passage en `PROCESSING`, juste avant l'appel réseau. La recherche dans l'historique FeexPay et le délai d'incertitude utilisent cette date, même si le lot a été constitué plusieurs jours avant. Une tentative historique incertaine sans date d'initiation ni référence est signalée `INITIATION_TIME_UNKNOWN`, sans nouvel envoi automatique. Une nouvelle tentative explicitement autorisée après un rejet certain reçoit une nouvelle date d'initiation.
