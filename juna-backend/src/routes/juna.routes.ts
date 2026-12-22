@@ -2,12 +2,14 @@ import { Router } from 'express';
 import junaController from '@/controllers/juna.controller';
 import junaOrderController from '@/controllers/juna-order.controller';
 import { authenticate } from '@/middlewares/auth.middleware';
-import { validateBody, validateParams } from '@/middlewares/validation.middleware';
+import { validateBody, validateParams, validateQuery } from '@/middlewares/validation.middleware';
 import {
   junaOfferIdParamSchema,
   junaCheckoutIdParamSchema,
   junaPurchaseIdParamSchema,
   junaOrderIdParamSchema,
+  junaPayoutLotIdParamSchema,
+  junaPayoutLotMyQuerySchema,
   purchaseJunaOfferSchema,
   createJunaOrderSchema,
   refuseJunaOrderSchema,
@@ -89,6 +91,22 @@ router.post(
   authenticate,
   validateParams(junaOrderIdParamSchema),
   junaOrderController.confirmReceived.bind(junaOrderController)
+);
+
+// Lots de versement Juna, vue prestataire — lecture seule, jamais de
+// providerId en paramètre : toujours restreint au restaurant appelant.
+router.get(
+  '/payout-lots/me',
+  authenticate,
+  validateQuery(junaPayoutLotMyQuerySchema),
+  junaController.listMyPayoutLots.bind(junaController)
+);
+
+router.get(
+  '/payout-lots/me/:id',
+  authenticate,
+  validateParams(junaPayoutLotIdParamSchema),
+  junaController.getMyPayoutLotById.bind(junaController)
 );
 
 export default router;

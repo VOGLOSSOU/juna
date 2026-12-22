@@ -303,12 +303,41 @@ export class JunaOrderService {
     if (!provider) throw new NotFoundError('Restaurant introuvable', 'PROVIDER_NOT_FOUND');
     return prisma.order.findMany({
       where: { junaProviderIdSnapshot: provider.id },
+      // Le restaurant doit pouvoir joindre le client (livraison, retrait) —
+      // mêmes champs que pour une commande d'abonnement (order.repository.ts).
+      include: { user: { select: { id: true, name: true, email: true, phone: true } } },
       orderBy: { createdAt: 'desc' },
     });
   }
 
+  // Vue support/admin, toutes commandes Juna confondues — lecture seule.
+  async listForAdmin(opts: { status?: OrderStatus; providerId?: string; search?: string; page?: number; limit?: number } = {}) {
+    const page = Math.max(1, opts.page ?? 1);
+    const limit = Math.min(50, Math.max(1, opts.limit ?? 20));
+    const where: Prisma.OrderWhereInput = {
+      junaPurchaseId: { not: null },
+      ...(opts.status ? { status: opts.status } : {}),
+      ...(opts.providerId ? { junaProviderIdSnapshot: opts.providerId } : {}),
+      ...(opts.search ? { orderNumber: { contains: opts.search, mode: 'insensitive' } } : {}),
+    };
+    const [items, total] = await Promise.all([
+      prisma.order.findMany({
+        where,
+        include: { user: { select: { name: true, email: true } } },
+        orderBy: { createdAt: 'desc' },
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+      prisma.order.count({ where }),
+    ]);
+    return { items, total, page, limit, totalPages: Math.max(1, Math.ceil(total / limit)) };
+  }
+
   async getById(orderId: string, userId: string, userRole: string) {
-    const order = await prisma.order.findUnique({ where: { id: orderId } });
+    const order = await prisma.order.findUnique({
+      where: { id: orderId },
+      include: { user: { select: { id: true, name: true, email: true, phone: true } } },
+    });
     if (!order || !order.junaPurchaseId) throw new NotFoundError('Commande Juna introuvable', 'ORDER_NOT_FOUND');
     if (order.userId === userId || userRole === 'ADMIN' || userRole === 'SUPER_ADMIN') return order;
     const provider = await prisma.provider.findUnique({ where: { userId } });

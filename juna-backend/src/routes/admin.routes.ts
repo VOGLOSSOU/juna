@@ -4,6 +4,8 @@ import providerService from '@/services/provider.service';
 import payoutService from '@/services/payout.service';
 import junaOfferService from '@/services/juna-offer.service';
 import junaPayoutLotService from '@/services/juna-payout-lot.service';
+import junaOrderService from '@/services/juna-order.service';
+import junaPurchaseService from '@/services/juna-purchase.service';
 import subscriptionController from '@/controllers/subscription.controller';
 import { validate, validateQuery, validateParams } from '@/middlewares/validation.middleware';
 import { authenticate, requireRole } from '@/middlewares/auth.middleware';
@@ -29,6 +31,9 @@ import {
   junaPayoutLotProviderParamSchema,
   junaPayoutLotListQuerySchema,
   confirmManualJunaPayoutLotSchema,
+  junaOrderIdParamSchema,
+  junaAdminOrderListQuerySchema,
+  junaAdminPurchaseListQuerySchema,
 } from '@/validators/juna.validator';
 
 const router = Router();
@@ -632,6 +637,72 @@ router.post(
     try {
       const result = await junaPayoutLotService.confirmManualLot(req.params.id, req.user.id, req.body);
       res.json({ success: true, message: 'Règlement manuel du lot confirmé', data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+// ============================================
+// LE JUNA — vue support/admin (lecture seule)
+// ============================================
+
+/**
+ * GET /api/v1/admin/juna-purchases
+ * Lister tous les pass Juna (filtrable par client ou recherche nom/email).
+ * Accès: ADMIN uniquement
+ */
+router.get(
+  '/juna-purchases',
+  authenticate,
+  requireRole(UserRole.ADMIN),
+  validateQuery(junaAdminPurchaseListQuerySchema),
+  async (req: any, res: any, next: any) => {
+    try {
+      const { userId, search, page, limit } = req.query;
+      const result = await junaPurchaseService.listForAdmin({ userId, search, page, limit });
+      res.json({ success: true, message: 'Pass Juna récupérés', data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+/**
+ * GET /api/v1/admin/juna-orders
+ * Lister toutes les commandes Juna (filtrable par statut, restaurant, numéro).
+ * Accès: ADMIN uniquement
+ */
+router.get(
+  '/juna-orders',
+  authenticate,
+  requireRole(UserRole.ADMIN),
+  validateQuery(junaAdminOrderListQuerySchema),
+  async (req: any, res: any, next: any) => {
+    try {
+      const { status, providerId, search, page, limit } = req.query;
+      const result = await junaOrderService.listForAdmin({ status, providerId, search, page, limit });
+      res.json({ success: true, message: 'Commandes Juna récupérées', data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+/**
+ * GET /api/v1/admin/juna-orders/:id
+ * Détail d'une commande Juna.
+ * Accès: ADMIN uniquement
+ */
+router.get(
+  '/juna-orders/:id',
+  authenticate,
+  requireRole(UserRole.ADMIN),
+  validateParams(junaOrderIdParamSchema),
+  async (req: any, res: any, next: any) => {
+    try {
+      const result = await junaOrderService.getById(req.params.id, req.user.id, req.user.role);
+      res.json({ success: true, message: 'Commande Juna récupérée', data: result });
     } catch (error) {
       next(error);
     }

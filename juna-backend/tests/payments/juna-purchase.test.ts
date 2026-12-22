@@ -290,3 +290,21 @@ test('mes pass affichent le nom et le type figés à l\'achat, jamais ceux de l\
   await junaOfferService.update(offerId, { mealType: 'LUNCH' });
   await junaOfferService.update(offerId, { isActive: true });
 });
+
+test('listForAdmin filtre par client et par recherche nom/email', async () => {
+  const reference = randomUUID();
+  gateway.requestToPay.mockResolvedValueOnce({ reference, status: 'SUCCESSFUL', amount: 6000 } as any);
+  gateway.getDepositStatus.mockResolvedValueOnce({ reference, status: 'SUCCESSFUL', amount: 6000 } as any);
+  const bought = await request(app).post(`/juna/offers/${offerId}/purchase`).set(auth(userId)).send(purchaseBody());
+  expect(bought.body.data.status).toBe('SUCCESS');
+
+  const byUser = await junaPurchaseService.listForAdmin({ userId });
+  expect(byUser.items.some((p) => p.id === bought.body.data.purchaseId)).toBe(true);
+  expect(byUser.items.every((p) => p.userId === userId)).toBe(true);
+
+  const bySearch = await junaPurchaseService.listForAdmin({ search: `${userId}@test.local` });
+  expect(bySearch.items.some((p) => p.id === bought.body.data.purchaseId)).toBe(true);
+
+  const otherOnly = await junaPurchaseService.listForAdmin({ userId: otherUserId });
+  expect(otherOnly.items.some((p) => p.id === bought.body.data.purchaseId)).toBe(false);
+});

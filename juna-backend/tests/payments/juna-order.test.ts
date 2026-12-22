@@ -707,3 +707,22 @@ test.each(['CONFIRM_RECEIVED', 'CANCEL_ORDER'] as const)('une prolongation autor
   expect(updated.junaPayoutBlockedAt).toBeNull();
   expect((await prisma.junaPurchase.findUniqueOrThrow({ where: { id: purchase.id } })).expiresAt).toEqual(extended.expiresAt);
 });
+
+test('listForAdmin filtre par statut, restaurant et numéro, et isole chaque restaurant', async () => {
+  const purchase = await makePurchase(clientUserId);
+  const order = await junaOrderService.create(clientUserId, orderInput({ junaPurchaseId: purchase.id }));
+
+  const byNumber = await junaOrderService.listForAdmin({ search: order.orderNumber });
+  expect(byNumber.items.some((o) => o.id === order.id)).toBe(true);
+  expect(byNumber.items.every((o) => (o.user as unknown as { email: string }).email)).toBe(true);
+
+  const byStatus = await junaOrderService.listForAdmin({ status: 'PENDING', providerId });
+  expect(byStatus.items.some((o) => o.id === order.id)).toBe(true);
+  expect(byStatus.items.every((o) => o.status === 'PENDING')).toBe(true);
+
+  const otherRestaurant = await junaOrderService.listForAdmin({ providerId: otherProviderId });
+  expect(otherRestaurant.items.some((o) => o.id === order.id)).toBe(false);
+
+  expect(byNumber.page).toBe(1);
+  expect(typeof byNumber.totalPages).toBe('number');
+});

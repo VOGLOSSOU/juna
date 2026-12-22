@@ -341,6 +341,34 @@ export class JunaPurchaseService {
     return this.withItemAvailability(purchases);
   }
 
+  // Vue support/admin, tous les pass confondus — lecture seule, disponibilité
+  // des plats non calculée ici (coûteux sur un volume d'abonnés, pas requis
+  // pour cette liste de support).
+  async listForAdmin(opts: { userId?: string; search?: string; page?: number; limit?: number } = {}) {
+    const page = Math.max(1, opts.page ?? 1);
+    const limit = Math.min(50, Math.max(1, opts.limit ?? 20));
+    const where: Prisma.JunaPurchaseWhereInput = {
+      ...(opts.userId ? { userId: opts.userId } : {}),
+      ...(opts.search
+        ? { user: { OR: [{ name: { contains: opts.search, mode: 'insensitive' } }, { email: { contains: opts.search, mode: 'insensitive' } }] } }
+        : {}),
+    };
+    const [items, total] = await Promise.all([
+      prisma.junaPurchase.findMany({
+        where,
+        include: {
+          user: { select: { name: true, email: true } },
+          checkout: { select: { offerNameSnapshot: true, mealTypeSnapshot: true } },
+        },
+        orderBy: { purchasedAt: 'desc' },
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+      prisma.junaPurchase.count({ where }),
+    ]);
+    return { items, total, page, limit, totalPages: Math.max(1, Math.ceil(total / limit)) };
+  }
+
   async getById(purchaseId: string, userId: string) {
     const purchase = await prisma.junaPurchase.findUnique({
       where: { id: purchaseId },

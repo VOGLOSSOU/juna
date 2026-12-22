@@ -1,7 +1,9 @@
 import { Request, Response, NextFunction } from 'express';
+import prisma from '@/config/database';
 import junaOfferService from '@/services/juna-offer.service';
 import junaPurchaseService from '@/services/juna-purchase.service';
-import { UnauthorizedError, NotFoundError } from '@/utils/errors.util';
+import junaPayoutLotService from '@/services/juna-payout-lot.service';
+import { UnauthorizedError, NotFoundError, ForbiddenError } from '@/utils/errors.util';
 import type { PurchaseJunaOfferDTO } from '@/validators/juna.validator';
 
 export class JunaController {
@@ -67,6 +69,38 @@ export class JunaController {
       if (!req.user) throw new UnauthorizedError();
       const purchase = await junaPurchaseService.getById(req.params.id, req.user.id);
       res.status(200).json({ success: true, data: purchase });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  // Lecture seule, restreinte aux lots du restaurant appelant — jamais de
+  // providerId fourni par le client, toujours dérivé de req.user.
+  private async requireOwnProvider(userId: string) {
+    const provider = await prisma.provider.findUnique({ where: { userId } });
+    if (!provider) throw new NotFoundError('Restaurant introuvable', 'PROVIDER_NOT_FOUND');
+    return provider;
+  }
+
+  async listMyPayoutLots(req: Request, res: Response, next: NextFunction) {
+    try {
+      if (!req.user) throw new UnauthorizedError();
+      const provider = await this.requireOwnProvider(req.user.id);
+      const { page, limit } = req.query as unknown as { page: number; limit: number };
+      const result = await junaPayoutLotService.listLots({ providerId: provider.id, page, limit });
+      res.status(200).json({ success: true, data: result });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async getMyPayoutLotById(req: Request, res: Response, next: NextFunction) {
+    try {
+      if (!req.user) throw new UnauthorizedError();
+      const provider = await this.requireOwnProvider(req.user.id);
+      const lot = await junaPayoutLotService.getLotById(req.params.id);
+      if (lot.providerId !== provider.id) throw new ForbiddenError('Accès refusé', 'FORBIDDEN');
+      res.status(200).json({ success: true, data: lot });
     } catch (err) {
       next(err);
     }

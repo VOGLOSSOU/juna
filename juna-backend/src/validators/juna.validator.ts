@@ -138,6 +138,15 @@ export const junaPayoutLotListQuerySchema = z
   })
   .strict();
 
+// Pagination pour GET /juna/payout-lots/me (prestataire) — jamais de
+// providerId ici : toujours dérivé de req.user, jamais fourni par l'appelant.
+export const junaPayoutLotMyQuerySchema = z
+  .object({
+    page: z.coerce.number().int().min(1).max(21474836).default(1),
+    limit: z.coerce.number().int().min(1).max(50).default(20),
+  })
+  .strict();
+
 export const confirmManualJunaPayoutLotSchema = z
   .object({
     amount: z.number().int().max(2147483647).positive().optional(),
@@ -149,3 +158,24 @@ export const confirmManualJunaPayoutLotSchema = z
 export type ConfirmManualJunaPayoutLotDTO = z.infer<typeof confirmManualJunaPayoutLotSchema>;
 
 export type CreateJunaPayoutLotDTO = z.infer<typeof createJunaPayoutLotSchema>;
+
+// --- Vue support/admin (lecture seule) ---
+
+export const junaAdminOrderListQuerySchema = z
+  .object({
+    status: z.enum(['PENDING', 'CONFIRMED', 'ACTIVE', 'ACCEPTED', 'COMPLETED', 'CANCELLED']).optional(),
+    providerId: z.string().uuid('ID de prestataire invalide').optional(),
+    search: z.string().trim().max(100).optional(),
+    page: z.coerce.number().int().min(1).max(21474836).default(1),
+    limit: z.coerce.number().int().min(1).max(50).default(20),
+  })
+  .strict();
+
+export const junaAdminPurchaseListQuerySchema = z
+  .object({
+    userId: z.string().uuid('ID de client invalide').optional(),
+    search: z.string().trim().max(100).optional(),
+    page: z.coerce.number().int().min(1).max(21474836).default(1),
+    limit: z.coerce.number().int().min(1).max(50).default(20),
+  })
+  .strict();
