@@ -22,6 +22,9 @@ export const ticketListQuery = z.object({
   page: z.coerce.number().int().min(1).max(21474836).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20),
   status: z.enum(['OPEN', 'IN_PROGRESS', 'RESOLVED', 'CLOSED', 'ESCALATED']).optional(),
+  // Toujours combiné à l'isolation par userId (non-admin) dans le service :
+  // un client ne peut filtrer que parmi ses propres réclamations.
+  orderId: z.string().uuid().optional(),
 }).strict();
 export type CreateJunaTicketDTO = z.infer<typeof createTicketSchema>;
 export type ResolveJunaTicketDTO = z.infer<typeof resolveTicketSchema>;

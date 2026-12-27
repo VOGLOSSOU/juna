@@ -35,7 +35,16 @@ export class MealRepository {
       include: {
         ...MEAL_WITH_PRICINGS,
         ...MEAL_WITH_SUBSCRIPTIONS,
-        provider: { select: { id: true, businessName: true, logo: true, status: true } },
+        provider: {
+          select: {
+            id: true,
+            businessName: true,
+            logo: true,
+            status: true,
+            acceptsDelivery: true,
+            acceptsPickup: true,
+          },
+        },
       },
     });
   }

@@ -10,12 +10,19 @@ function serializeMealProvider(provider: {
   businessName: string;
   logo: string;
   status: string;
+  acceptsDelivery?: boolean;
+  acceptsPickup?: boolean;
 }) {
   return {
     id: provider.id,
     businessName: provider.businessName,
     logo: provider.logo,
     isVerified: provider.status === 'APPROVED',
+    // Capacités actuelles du restaurant - utilisées par Le Juna pour vérifier
+    // les modes de réception réellement proposés, indépendamment d'une offre
+    // qui a pu depuis être dépubliée ou modifiée.
+    acceptsDelivery: provider.acceptsDelivery ?? false,
+    acceptsPickup: provider.acceptsPickup ?? false,
   };
 }
 

@@ -31,7 +31,11 @@ export class TicketService {
 
   async list(userId: string, role: string, query: TicketListDTO, all = false) {
     if (all && !admin(role)) throw new ForbiddenError('Accès refusé', 'FORBIDDEN');
-    const where = { ...(all ? {} : { userId }), ...(query.status ? { status: query.status } : {}) };
+    const where = {
+      ...(all ? {} : { userId }),
+      ...(query.status ? { status: query.status } : {}),
+      ...(query.orderId ? { orderId: query.orderId } : {}),
+    };
     const [items, total] = await prisma.$transaction([
       prisma.supportTicket.findMany({ where, include: { order: orderSummary },
         orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], take: query.limit, skip: (query.page - 1) * query.limit }),
