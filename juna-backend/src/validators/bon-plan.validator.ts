@@ -87,10 +87,16 @@ export type CreateBonPlanCheckoutDTO = z.infer<typeof createBonPlanCheckoutSchem
 export const bonPlanCatalogueQuerySchema = z
   .object({
     cityId: z.string().uuid('ID de ville invalide').optional(),
+    search: z.string().trim().max(100).optional(),
+    sort: z.enum(['recent', 'oldest', 'price_asc', 'price_desc']).optional(),
+    deliveryMethod: z.enum(['DELIVERY', 'PICKUP']).optional(),
+    view: z.enum(['meals']).optional(),
     page: z.coerce.number().int().min(1).max(21474836).default(1),
     limit: z.coerce.number().int().min(1).max(50).default(20),
   })
   .strict();
+
+export type BonPlanCatalogueQueryDTO = z.infer<typeof bonPlanCatalogueQuerySchema>;
 
 export const bonPlanMealIdParamSchema = z.object({
   mealId: z.string().uuid('ID de plat invalide'),

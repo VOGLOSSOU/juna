@@ -5,15 +5,15 @@ import bonPlanPurchaseService from '@/services/bon-plan-purchase.service';
 import bonPlanPayoutService from '@/services/bon-plan-payout.service';
 import { resolveBonPlanComposition, resolveBonPlanPreview } from '@/utils/bon-plan-pricing.util';
 import { UnauthorizedError, NotFoundError, ForbiddenError } from '@/utils/errors.util';
-import type { BonPlanPreviewDTO, BonPlanCompositionDTO, CreateBonPlanCheckoutDTO } from '@/validators/bon-plan.validator';
+import type { BonPlanCatalogueQueryDTO, BonPlanPreviewDTO, BonPlanCompositionDTO, CreateBonPlanCheckoutDTO } from '@/validators/bon-plan.validator';
 
 export class BonPlanController {
   // Catalogue public : visible sans connexion — seul le devis/l'achat exige
   // une authentification.
   async listFeatured(req: Request, res: Response, next: NextFunction) {
     try {
-      const { cityId, page, limit } = req.query as unknown as { cityId?: string; page: number; limit: number };
-      const result = await bonPlanCatalogueService.listFeatured({ cityId, page, limit });
+      const query = req.query as unknown as BonPlanCatalogueQueryDTO;
+      const result = await bonPlanCatalogueService.listFeatured(query);
       res.status(200).json({ success: true, data: result });
     } catch (err) {
       next(err);
