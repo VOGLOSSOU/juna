@@ -6,7 +6,10 @@ import { sendJunaEventEmail } from './email.service';
 
 // All enqueue operations run inside the transaction committing the business event.
 // Separate deliveries prevent an admin retry from resending a customer's email.
-async function enqueue(tx: Prisma.TransactionClient, key: string, title: string, message: string,
+// Exported for reuse by other domains sharing the same durable queue (ex.
+// Bons plans) — see docs/les-bons-plans.md Phase C "Réutiliser une file
+// durable et la cadence existante".
+export async function enqueue(tx: Prisma.TransactionClient, key: string, title: string, message: string,
   recipients: { email: string; userId?: string; message?: string }[], data: Record<string, string>) {
   for (const recipient of recipients) {
     const eventKey = `${key}:${recipient.userId ?? 'admin'}`;

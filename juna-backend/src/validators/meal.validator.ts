@@ -1,7 +1,11 @@
 import { z } from 'zod';
 
-const mealTypeEnum = z.enum(['BREAKFAST', 'LUNCH', 'DINNER', 'SNACK']);
+const mealTypeEnum = z.enum(['BREAKFAST', 'LUNCH', 'DINNER', 'SNACK', 'ANYTIME']);
 const mealPriceTypeEnum = z.enum(['FIXED', 'MULTIPLE', 'RANGE']);
+// Catégorie indépendante du moment (mealType) — voir docs/les-bons-plans.md
+// §3.2. Facultative : un article non classé reste créable/modifiable comme
+// avant, il ne participe simplement à aucun Bon plan (§3.4).
+export const mealCategoryEnum = z.enum(['STARTER', 'MAIN_COURSE', 'DESSERT', 'DRINK']);
 
 // Included in the restaurant's final price, never separate purchasable extras.
 const includedItemsSchema = z.array(z.object({
@@ -26,6 +30,7 @@ export const createMealSchema = z.object({
     .max(500, 'Maximum 500 caractères')
     .trim(),
   mealType: mealTypeEnum,
+  category: mealCategoryEnum.optional(),
   includedItems: includedItemsSchema.optional(),
   imageUrl: z
     .string({ required_error: 'URL de l\'image requise' })
@@ -70,6 +75,7 @@ export const updateMealSchema = z.object({
   name: z.string().min(2, 'Minimum 2 caractères').max(100, 'Maximum 100 caractères').trim().optional(),
   description: z.string().min(5, 'Minimum 5 caractères').max(500, 'Maximum 500 caractères').trim().optional(),
   mealType: mealTypeEnum.optional(),
+  category: mealCategoryEnum.optional().nullable(),
   includedItems: includedItemsSchema.nullable().optional(),
   imageUrl: z.string().url('URL invalide').optional().or(z.literal('')),
   isActive: z.boolean().optional(),
@@ -98,6 +104,7 @@ export const updateMealSchema = z.object({
 export const mealFiltersSchema = z.object({
   providerId: z.string().uuid('ID de fournisseur invalide').optional(),
   mealType: mealTypeEnum.optional(),
+  category: mealCategoryEnum.optional(),
   isActive: z.boolean().optional(),
   search: z.string().optional(),
 });

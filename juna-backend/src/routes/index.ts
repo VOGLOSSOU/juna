@@ -15,6 +15,7 @@ import paymentRoutes from './payment.routes';
 import activeSubscriptionRoutes from './active-subscription.routes';
 import subscriptionProposalRoutes from './subscription-proposal.routes';
 import junaRoutes from './juna.routes';
+import bonPlanRoutes from './bon-plan.routes';
 // Import des autres routes ici plus tard
 // import proposalRoutes from './proposal.routes';
 import ticketRoutes from './ticket.routes';
@@ -41,6 +42,7 @@ router.use('/payments', paymentRoutes);
 router.use('/active-subscriptions', activeSubscriptionRoutes);
 router.use('/subscription-proposals', subscriptionProposalRoutes);
 router.use('/juna', junaRoutes);
+router.use('/bons-plans', bonPlanRoutes);
 
 // Plus tard, ajouter les autres routes
 // router.use('/proposals', proposalRoutes);

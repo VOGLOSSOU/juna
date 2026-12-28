@@ -11,6 +11,8 @@ import qrestoPaymentService from '@/modules/qresto/services/payment.service';
 import junaPurchaseService from '@/services/juna-purchase.service';
 import junaOrderService from '@/services/juna-order.service';
 import junaPayoutLotService from '@/services/juna-payout-lot.service';
+import bonPlanPurchaseService from '@/services/bon-plan-purchase.service';
+import bonPlanPayoutService from '@/services/bon-plan-payout.service';
 
 /**
  * Job cron pour nettoyer les abonnements actifs expirés
@@ -117,6 +119,22 @@ export const startCronJobs = () => {
       await junaOrderService.autoConfirmDue();
     } catch (error) {
       logError('Juna order auto-confirmation failed', error);
+    }
+  }, { timezone: 'UTC' });
+  cron.schedule('* * * * *', async () => {
+    try {
+      await bonPlanPurchaseService.reconcilePendingPurchases();
+    } catch (error) {
+      logError('Bon plan purchase reconciliation failed', error);
+    }
+  }, { timezone: 'UTC' });
+  // No auto-confirm cron here: no automatic reception for Bons plans in V1
+  // (see docs/les-bons-plans.md §12, explicitly deferred by the founder).
+  cron.schedule('* * * * *', async () => {
+    try {
+      await bonPlanPayoutService.reconcilePendingLots();
+    } catch (error) {
+      logError('Bon plan payout lot reconciliation failed', error);
     }
   }, { timezone: 'UTC' });
   // Resume only lots explicitly authorized by an admin. This does not

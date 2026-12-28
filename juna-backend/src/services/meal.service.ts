@@ -77,6 +77,7 @@ export class MealService {
       priceGuideline: data.priceGuideline ?? null,
       imageUrl: data.imageUrl,
       mealType: data.mealType,
+      category: data.category,
       isActive: true,
       includedItems: data.includedItems,
     });
@@ -163,6 +164,7 @@ export class MealService {
       description: data.description,
       imageUrl: data.imageUrl,
       mealType: data.mealType,
+      category: data.category,
       isActive: data.isActive,
       includedItems: data.includedItems === null ? Prisma.DbNull : data.includedItems,
       priceGuideline: data.priceGuideline,

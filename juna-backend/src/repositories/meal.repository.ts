@@ -1,5 +1,5 @@
 import prisma from '@/config/database';
-import { Meal, MealType, Prisma } from '@prisma/client';
+import { Meal, MealType, MealCategory, Prisma } from '@prisma/client';
 
 const MEAL_WITH_PRICINGS = {
   pricings: {
@@ -98,12 +98,14 @@ export class MealRepository {
   async findAll(filters?: {
     providerId?: string;
     mealType?: MealType;
+    category?: MealCategory;
     isActive?: boolean;
     search?: string;
   }) {
     const where: Prisma.MealWhereInput = {};
     if (filters?.providerId) where.providerId = filters.providerId;
     if (filters?.mealType) where.mealType = filters.mealType;
+    if (filters?.category) where.category = filters.category;
     if (filters?.isActive !== undefined) where.isActive = filters.isActive;
     if (filters?.search) {
       where.OR = [

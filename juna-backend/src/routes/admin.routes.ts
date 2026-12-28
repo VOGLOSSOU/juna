@@ -6,6 +6,10 @@ import junaOfferService from '@/services/juna-offer.service';
 import junaPayoutLotService from '@/services/juna-payout-lot.service';
 import junaOrderService from '@/services/juna-order.service';
 import junaPurchaseService from '@/services/juna-purchase.service';
+import bonPlanOrderService from '@/services/bon-plan-order.service';
+import bonPlanPayoutService from '@/services/bon-plan-payout.service';
+import bonPlanRefundService from '@/services/bon-plan-refund.service';
+import bonPlanTicketService from '@/services/bon-plan-ticket.service';
 import subscriptionController from '@/controllers/subscription.controller';
 import { validate, validateQuery, validateParams } from '@/middlewares/validation.middleware';
 import { authenticate, requireRole } from '@/middlewares/auth.middleware';
@@ -35,6 +39,21 @@ import {
   junaAdminOrderListQuerySchema,
   junaAdminPurchaseListQuerySchema,
 } from '@/validators/juna.validator';
+import {
+  bonPlanOrderIdParamSchema,
+  bonPlanOrderListQuerySchema,
+  bonPlanProviderIdParamSchema,
+  createBonPlanPayoutLotSchema,
+  bonPlanPayoutLotIdParamSchema,
+  bonPlanPayoutLotListQuerySchema,
+  confirmManualBonPlanPayoutLotSchema,
+  bonPlanRefundIdParamSchema,
+  bonPlanRefundListQuerySchema,
+  openBonPlanRefundSchema,
+  confirmBonPlanRefundSchema,
+  bonPlanTicketListQuerySchema,
+  resolveBonPlanTicketSchema,
+} from '@/validators/bon-plan.validator';
 
 const router = Router();
 
@@ -703,6 +722,290 @@ router.get(
     try {
       const result = await junaOrderService.getById(req.params.id, req.user.id, req.user.role);
       res.json({ success: true, message: 'Commande Juna récupérée', data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+// ============================================
+// LES BONS PLANS — commandes, remboursements, réclamations, lots de
+// versement (admin) — voir docs/les-bons-plans.md
+// ============================================
+
+/**
+ * GET /api/v1/admin/bon-plan-orders
+ * Accès: ADMIN uniquement
+ */
+router.get(
+  '/bon-plan-orders',
+  authenticate,
+  requireRole(UserRole.ADMIN),
+  validateQuery(bonPlanOrderListQuerySchema),
+  async (req: any, res: any, next: any) => {
+    try {
+      const { status, providerId, search, page, limit } = req.query;
+      const result = await bonPlanOrderService.listForAdmin({ status, providerId, search, page, limit });
+      res.json({ success: true, message: 'Commandes Bons plans récupérées', data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+/**
+ * GET /api/v1/admin/bon-plan-orders/:id
+ * Accès: ADMIN uniquement
+ */
+router.get(
+  '/bon-plan-orders/:id',
+  authenticate,
+  requireRole(UserRole.ADMIN),
+  validateParams(bonPlanOrderIdParamSchema),
+  async (req: any, res: any, next: any) => {
+    try {
+      const result = await bonPlanOrderService.getById(req.params.id, req.user.id, req.user.role);
+      res.json({ success: true, message: 'Commande Bon plan récupérée', data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+/**
+ * POST /api/v1/admin/bon-plan-orders/:id/refund
+ * Ouvre un dossier de remboursement manuel pour une commande déjà payée, en
+ * dehors du refus automatique (§8/§9).
+ * Accès: ADMIN uniquement
+ */
+router.post(
+  '/bon-plan-orders/:id/refund',
+  authenticate,
+  requireRole(UserRole.ADMIN),
+  validateParams(bonPlanOrderIdParamSchema),
+  validate(openBonPlanRefundSchema),
+  async (req: any, res: any, next: any) => {
+    try {
+      const result = await bonPlanRefundService.open(req.params.id, req.body);
+      res.status(201).json({ success: true, message: 'Dossier de remboursement ouvert', data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+/**
+ * GET /api/v1/admin/bon-plan-refunds
+ * Accès: ADMIN uniquement
+ */
+router.get(
+  '/bon-plan-refunds',
+  authenticate,
+  requireRole(UserRole.ADMIN),
+  validateQuery(bonPlanRefundListQuerySchema),
+  async (req: any, res: any, next: any) => {
+    try {
+      const { status, page, limit } = req.query;
+      const result = await bonPlanRefundService.listForAdmin({ status, page, limit });
+      res.json({ success: true, message: 'Dossiers de remboursement récupérés', data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+/**
+ * GET /api/v1/admin/bon-plan-refunds/:id
+ * Accès: ADMIN uniquement
+ */
+router.get(
+  '/bon-plan-refunds/:id',
+  authenticate,
+  requireRole(UserRole.ADMIN),
+  validateParams(bonPlanRefundIdParamSchema),
+  async (req: any, res: any, next: any) => {
+    try {
+      const result = await bonPlanRefundService.getById(req.params.id);
+      res.json({ success: true, message: 'Dossier de remboursement récupéré', data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+/**
+ * POST /api/v1/admin/bon-plan-refunds/:id/confirm
+ * Remboursement manuel audité — référence, montant et admin exigés (§9).
+ * Accès: ADMIN uniquement
+ */
+router.post(
+  '/bon-plan-refunds/:id/confirm',
+  authenticate,
+  requireRole(UserRole.ADMIN),
+  validateParams(bonPlanRefundIdParamSchema),
+  validate(confirmBonPlanRefundSchema),
+  async (req: any, res: any, next: any) => {
+    try {
+      const result = await bonPlanRefundService.confirm(req.params.id, req.user.id, req.body);
+      res.json({ success: true, message: 'Remboursement confirmé', data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+/**
+ * GET /api/v1/admin/bon-plan-payout-lots/due/:providerId
+ * Commandes reçues, non bloquées et pas encore affectées à un lot, pour ce
+ * restaurant — avec le total net dû. Aperçu seulement.
+ * Accès: ADMIN uniquement
+ */
+router.get(
+  '/bon-plan-payout-lots/due/:providerId',
+  authenticate,
+  requireRole(UserRole.ADMIN),
+  validateParams(bonPlanProviderIdParamSchema),
+  async (req: any, res: any, next: any) => {
+    try {
+      const result = await bonPlanPayoutService.listDue(req.params.providerId);
+      res.json({ success: true, message: 'Commandes dues récupérées', data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+/**
+ * POST /api/v1/admin/bon-plan-payout-lots
+ * Constitue un lot pour un restaurant à partir des commandes effectivement
+ * dues en base, jamais d'une liste/un total fourni par le frontend.
+ * Accès: ADMIN uniquement
+ */
+router.post(
+  '/bon-plan-payout-lots',
+  authenticate,
+  requireRole(UserRole.ADMIN),
+  validate(createBonPlanPayoutLotSchema),
+  async (req: any, res: any, next: any) => {
+    try {
+      const result = await bonPlanPayoutService.createLot(req.body.providerId);
+      res.status(201).json({ success: true, message: 'Lot Bon plan créé', data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+/**
+ * GET /api/v1/admin/bon-plan-payout-lots
+ * Accès: ADMIN uniquement
+ */
+router.get(
+  '/bon-plan-payout-lots',
+  authenticate,
+  requireRole(UserRole.ADMIN),
+  validateQuery(bonPlanPayoutLotListQuerySchema),
+  async (req: any, res: any, next: any) => {
+    try {
+      const { providerId, page, limit } = req.query;
+      const result = await bonPlanPayoutService.listLots({ providerId, page, limit });
+      res.json({ success: true, message: 'Lots Bons plans récupérés', data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+/**
+ * GET /api/v1/admin/bon-plan-payout-lots/:id
+ * Accès: ADMIN uniquement
+ */
+router.get(
+  '/bon-plan-payout-lots/:id',
+  authenticate,
+  requireRole(UserRole.ADMIN),
+  validateParams(bonPlanPayoutLotIdParamSchema),
+  async (req: any, res: any, next: any) => {
+    try {
+      const result = await bonPlanPayoutService.getLotById(req.params.id);
+      res.json({ success: true, message: 'Lot Bon plan récupéré', data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+/**
+ * POST /api/v1/admin/bon-plan-payout-lots/:id/trigger
+ * Accès: ADMIN uniquement
+ */
+router.post(
+  '/bon-plan-payout-lots/:id/trigger',
+  authenticate,
+  requireRole(UserRole.ADMIN),
+  validateParams(bonPlanPayoutLotIdParamSchema),
+  async (req: any, res: any, next: any) => {
+    try {
+      await bonPlanPayoutService.triggerLot(req.params.id, req.user.id);
+      res.json({ success: true, message: 'Versement déclenché' });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+/**
+ * POST /api/v1/admin/bon-plan-payout-lots/:id/confirm-manual
+ * Accès: ADMIN uniquement
+ */
+router.post(
+  '/bon-plan-payout-lots/:id/confirm-manual',
+  authenticate,
+  requireRole(UserRole.ADMIN),
+  validateParams(bonPlanPayoutLotIdParamSchema),
+  validate(confirmManualBonPlanPayoutLotSchema),
+  async (req: any, res: any, next: any) => {
+    try {
+      const result = await bonPlanPayoutService.confirmManualLot(req.params.id, req.user.id, req.body);
+      res.json({ success: true, message: 'Versement manuel confirmé', data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+/**
+ * GET /api/v1/admin/bon-plan-tickets
+ * Accès: ADMIN uniquement
+ */
+router.get(
+  '/bon-plan-tickets',
+  authenticate,
+  requireRole(UserRole.ADMIN),
+  validateQuery(bonPlanTicketListQuerySchema),
+  async (req: any, res: any, next: any) => {
+    try {
+      const result = await bonPlanTicketService.list(req.user.id, req.user.role, req.query, true);
+      res.json({ success: true, message: 'Réclamations Bons plans récupérées', data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+/**
+ * POST /api/v1/admin/bon-plan-tickets/:id/resolve
+ * Accès: ADMIN uniquement
+ */
+router.post(
+  '/bon-plan-tickets/:id/resolve',
+  authenticate,
+  requireRole(UserRole.ADMIN),
+  validate(resolveBonPlanTicketSchema),
+  async (req: any, res: any, next: any) => {
+    try {
+      const result = await bonPlanTicketService.resolve(req.params.id, req.user.id, req.user.role, req.body);
+      res.json({ success: true, message: 'Réclamation mise à jour', data: result });
     } catch (error) {
       next(error);
     }
