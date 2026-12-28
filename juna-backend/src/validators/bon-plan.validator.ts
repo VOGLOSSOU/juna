@@ -53,6 +53,18 @@ function refineComposition(
   }
 }
 
+// Public item-only preview: no address, reception mode, note or payment data.
+// The authenticated quote and checkout below keep their strict reception rules.
+export const previewBonPlanSchema = bonPlanCompositionShape
+  .pick({ providerId: true, lines: true })
+  .strict()
+  .superRefine((data, ctx) => {
+    if (data.lines.filter(line => line.role === 'MAIN').length !== 1) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Exactement un plat principal est requis.', path: ['lines'] });
+    }
+  });
+export type BonPlanPreviewDTO = z.infer<typeof previewBonPlanSchema>;
+
 export const quoteBonPlanSchema = bonPlanCompositionShape.strict().superRefine(refineComposition);
 export type BonPlanCompositionDTO = z.infer<typeof quoteBonPlanSchema>;
 

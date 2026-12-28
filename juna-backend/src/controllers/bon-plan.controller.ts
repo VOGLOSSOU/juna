@@ -3,9 +3,9 @@ import prisma from '@/config/database';
 import bonPlanCatalogueService from '@/services/bon-plan-catalogue.service';
 import bonPlanPurchaseService from '@/services/bon-plan-purchase.service';
 import bonPlanPayoutService from '@/services/bon-plan-payout.service';
-import { resolveBonPlanComposition } from '@/utils/bon-plan-pricing.util';
+import { resolveBonPlanComposition, resolveBonPlanPreview } from '@/utils/bon-plan-pricing.util';
 import { UnauthorizedError, NotFoundError, ForbiddenError } from '@/utils/errors.util';
-import type { BonPlanCompositionDTO, CreateBonPlanCheckoutDTO } from '@/validators/bon-plan.validator';
+import type { BonPlanPreviewDTO, BonPlanCompositionDTO, CreateBonPlanCheckoutDTO } from '@/validators/bon-plan.validator';
 
 export class BonPlanController {
   // Catalogue public : visible sans connexion — seul le devis/l'achat exige
@@ -27,6 +27,13 @@ export class BonPlanController {
     } catch (err) {
       next(err);
     }
+  }
+
+  async preview(req: Request, res: Response, next: NextFunction) {
+    try {
+      const result = await resolveBonPlanPreview(req.body as BonPlanPreviewDTO);
+      res.status(200).json({ success: true, data: result });
+    } catch (err) { next(err); }
   }
 
   // Revalide et retarife entièrement depuis la base (§6) — jamais un calcul

@@ -674,3 +674,34 @@ test('omettre la variante choisie lors d\'un rejeu n\'est jamais traité comme l
   expect(replay.body.error.code).toBe('BON_PLAN_CHECKOUT_REQUEST_CONFLICT');
   expect(gateway.requestToPay).not.toHaveBeenCalled();
 });
+
+
+test('public preview prices the main dish and optional additions without reception or authentication', async () => {
+  const response = await request(app).post('/bons-plans/preview').send({
+    providerId,
+    lines: [{ role: 'MAIN', mealId: mainMealId, quantity: 2 }, { role: 'ADDON', mealId: addonMealId, quantity: 1 }],
+  });
+  expect(response.status).toBe(200);
+  expect(response.body.data.totalAmount).toBe(6500);
+  expect(response.body.data.commissionAmount).toBe(325);
+  expect(response.body.data.lines).toHaveLength(2);
+  expect(response.body.data.provider).toBeUndefined();
+  expect(response.body.data.deliveryMethod).toBeUndefined();
+  expect(gateway.requestToPay).not.toHaveBeenCalled();
+});
+
+test('preview rejects foreign additions and payment fields; final quote and checkout keep requiring real reception', async () => {
+  const foreign = await request(app).post('/bons-plans/preview').send({ providerId, lines: [
+    { role: 'MAIN', mealId: mainMealId }, { role: 'ADDON', mealId: otherProviderMealId },
+  ] });
+  expect(foreign.status).toBe(400);
+  const extra = await request(app).post('/bons-plans/preview').send({ providerId, lines: [{ role: 'MAIN', mealId: mainMealId }], phoneNumber: '0166000000' });
+  expect(extra.status).toBe(400);
+  const noAddress = await request(app).post('/bons-plans/quotes').set(auth()).send({ providerId, lines: [{ role: 'MAIN', mealId: mainMealId }], deliveryMethod: 'DELIVERY' });
+  expect(noAddress.status).toBe(400);
+  const body = checkoutBody();
+  const { deliveryMethod, ...withoutReception } = body;
+  const checkout = await request(app).post('/bons-plans/checkouts').set(auth()).send(withoutReception);
+  expect(checkout.status).toBe(400);
+  expect(gateway.requestToPay).not.toHaveBeenCalled();
+});

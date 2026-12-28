@@ -8,6 +8,7 @@ import {
   bonPlanCatalogueQuerySchema,
   bonPlanMealIdParamSchema,
   quoteBonPlanSchema,
+  previewBonPlanSchema,
   createBonPlanCheckoutSchema,
   bonPlanCheckoutIdParamSchema,
   bonPlanOrderIdParamSchema,
@@ -23,6 +24,9 @@ const router = Router();
 // Routes nommées/multi-segments d'abord : jamais absorbées par le paramètre
 // ":mealId" du catalogue (même précaution que pour les routes mobiles —
 // toujours les statiques avant les dynamiques).
+
+// Item total before choosing reception. No payment or personal data accepted.
+router.post('/preview', validateBody(previewBonPlanSchema), bonPlanController.preview.bind(bonPlanController));
 
 router.post(
   '/quotes',

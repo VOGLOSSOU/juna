@@ -335,3 +335,11 @@ On peut avancer sur les fondations du catalogue et la sélection pendant que les
 Le backend est prêt pour le web lorsque les contrats sont documentés, les migrations vérifiées sans perte, les permissions et les courses financières testées, le parcours HTTP complet validé, et qu'aucune décision encore ouverte n'est transformée silencieusement en comportement actif.
 
 L'implémentation de cette fonctionnalité ne modifie pas les crédits ou les compositions des pass Juna, le fonctionnement des abonnements historiques ni les données QResto.
+
+## 14. Parcours d'achat validé après implémentation du backend
+
+Voir [les-bons-plans-parcours-achat.md](les-bons-plans-parcours-achat.md) : trois
+étapes, composition puis réception puis paiement, web d'abord et mobile ensuite.
+La nouvelle route publique `POST /bons-plans/preview` retourne uniquement le prix
+serveur des articles avant le choix de réception. Elle ne remplace pas le devis
+final authentifié, ne crée aucune commande et ne déclenche aucun paiement.

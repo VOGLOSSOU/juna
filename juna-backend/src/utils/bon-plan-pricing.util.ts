@@ -1,7 +1,7 @@
 import { Prisma } from '@prisma/client';
 import prisma from '@/config/database';
 import { ValidationError, NotFoundError } from '@/utils/errors.util';
-import type { BonPlanCompositionDTO } from '@/validators/bon-plan.validator';
+import type { BonPlanCompositionDTO, BonPlanPreviewDTO } from '@/validators/bon-plan.validator';
 
 // Taux fixe confirmé (§2.4) — arrondi global au franc sur le total, jamais un
 // calcul ligne par ligne (§4.3).
@@ -141,20 +141,14 @@ function resolveLinePrice(meal: ResolvedMeal, line: BonPlanCompositionDTO['lines
 // fourni par le client (§6, §5 "Une validation purement visuelle ne suffit
 // pas"). Appelée identiquement par le devis et par la réservation du
 // checkout : les deux ne peuvent jamais diverger.
-export async function resolveBonPlanComposition(
-  data: BonPlanCompositionDTO,
+async function resolveBonPlanItems(
+  data: BonPlanPreviewDTO,
   client: Prisma.TransactionClient | typeof prisma = prisma
-): Promise<ResolvedBonPlanComposition> {
+) {
   const provider = await client.provider.findUnique({ where: { id: data.providerId } });
   if (!provider) throw new NotFoundError('Restaurant introuvable', 'PROVIDER_NOT_FOUND');
   if (provider.status !== 'APPROVED') {
     throw new ValidationError('Ce restaurant n\'est pas disponible pour le moment.', 'BON_PLAN_PROVIDER_UNAVAILABLE');
-  }
-  if (data.deliveryMethod === 'DELIVERY' && !provider.acceptsDelivery) {
-    throw new ValidationError('Ce restaurant ne propose pas la livraison.', 'BON_PLAN_DELIVERY_METHOD_UNAVAILABLE');
-  }
-  if (data.deliveryMethod === 'PICKUP' && !provider.acceptsPickup) {
-    throw new ValidationError('Ce restaurant ne propose pas le retrait sur place.', 'BON_PLAN_DELIVERY_METHOD_UNAVAILABLE');
   }
 
   const mealIds = [...new Set(data.lines.map((l) => l.mealId))];
@@ -196,16 +190,40 @@ export async function resolveBonPlanComposition(
   const commissionAmount = Math.round(totalAmount * BON_PLAN_COMMISSION_RATE);
   const netAmount = totalAmount - commissionAmount;
 
+  return { provider, providerId: data.providerId, lines, totalAmount, commissionAmount, netAmount };
+}
+
+export type ResolvedBonPlanPreview = Pick<ResolvedBonPlanComposition,
+  'providerId' | 'lines' | 'totalAmount' | 'commissionAmount' | 'netAmount'>;
+
+// No persistence, no payment and no guessed delivery choice in a public preview.
+export async function resolveBonPlanPreview(
+  data: BonPlanPreviewDTO,
+  client: Prisma.TransactionClient | typeof prisma = prisma
+): Promise<ResolvedBonPlanPreview> {
+  const { providerId, lines, totalAmount, commissionAmount, netAmount } = await resolveBonPlanItems(data, client);
+  return { providerId, lines, totalAmount, commissionAmount, netAmount };
+}
+
+// Final quotes and checkouts still validate the real reception choice.
+export async function resolveBonPlanComposition(
+  data: BonPlanCompositionDTO,
+  client: Prisma.TransactionClient | typeof prisma = prisma
+): Promise<ResolvedBonPlanComposition> {
+  const { provider, ...resolved } = await resolveBonPlanItems(data, client);
+  if (data.deliveryMethod === 'DELIVERY' && !provider.acceptsDelivery) {
+    throw new ValidationError('Ce restaurant ne propose pas la livraison.', 'BON_PLAN_DELIVERY_METHOD_UNAVAILABLE');
+  }
+  if (data.deliveryMethod === 'PICKUP' && !provider.acceptsPickup) {
+    throw new ValidationError('Ce restaurant ne propose pas le retrait sur place.', 'BON_PLAN_DELIVERY_METHOD_UNAVAILABLE');
+  }
+
   return {
-    providerId: data.providerId,
+    ...resolved,
     deliveryMethod: data.deliveryMethod,
     deliveryAddress: data.deliveryMethod === 'DELIVERY' ? (data.deliveryAddress?.trim() || null) : null,
     deliveryCity: data.deliveryMethod === 'DELIVERY' ? (data.deliveryCity?.trim() || null) : null,
     pickupLocation: data.deliveryMethod === 'PICKUP' ? (data.pickupLocation?.trim() || null) : null,
     note: data.note?.trim() || null,
-    lines,
-    totalAmount,
-    commissionAmount,
-    netAmount,
   };
 }
