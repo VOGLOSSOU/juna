@@ -84,7 +84,7 @@ export class BonPlanTicketService {
     const orderId = initial.bonPlanOrderId;
     return prisma.$transaction(async (tx) => {
       // Même ordre de verrouillage que la création : commande puis réclamation.
-      await lockBonPlanOrder(tx, orderId);
+      const order = await lockBonPlanOrder(tx, orderId);
       const ticket = await tx.supportTicket.update({
         where: { id },
         data: {
@@ -95,7 +95,14 @@ export class BonPlanTicketService {
             : {}),
         },
       });
-      if ((CLOSING_STATUSES as readonly string[]).includes(data.status)) {
+      if ((ACTIVE_STATUSES as readonly string[]).includes(data.status)) {
+        // Réouverture (ex. RESOLVED -> IN_PROGRESS) : rebloque le règlement,
+        // sinon une réclamation rouverte laisserait la commande payable.
+        await tx.bonPlanOrder.update({
+          where: { id: orderId },
+          data: { payoutBlockedAt: order.payoutBlockedAt ?? new Date() },
+        });
+      } else if ((CLOSING_STATUSES as readonly string[]).includes(data.status)) {
         const stillBlocking = await tx.supportTicket.count({
           where: { bonPlanOrderId: orderId, id: { not: id }, status: { in: [...ACTIVE_STATUSES] } },
         });

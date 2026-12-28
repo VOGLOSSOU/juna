@@ -55,12 +55,14 @@ const MEAL_SELECT = {
 
 type ResolvedMeal = Prisma.MealGetPayload<{ select: typeof MEAL_SELECT }>;
 
+// Un prix catalogue (restaurant) décimal est une donnée invalide, jamais une
+// valeur à corriger en silence : l'arrondir changerait le montant réellement
+// débité sans que personne ne le sache. On rejette, on ne corrige jamais.
 function requirePositiveInteger(value: number, code: string, message: string): number {
-  const rounded = Math.round(value);
-  if (!Number.isSafeInteger(rounded) || rounded <= 0) {
+  if (!Number.isSafeInteger(value) || value <= 0) {
     throw new ValidationError(message, code);
   }
-  return rounded;
+  return value;
 }
 
 function resolveLinePrice(meal: ResolvedMeal, line: BonPlanCompositionDTO['lines'][number]) {
@@ -114,9 +116,18 @@ function resolveLinePrice(meal: ResolvedMeal, line: BonPlanCompositionDTO['lines
   if (meal.priceMin == null || meal.priceMax == null) {
     throw new ValidationError('Ce plat ne propose pas de montant libre pour le moment.', 'BON_PLAN_MEAL_PRICE_UNDETERMINED');
   }
-  const min = Math.round(meal.priceMin);
-  const max = Math.round(meal.priceMax);
-  const amount = Math.round(line.freeAmount);
+  const min = requirePositiveInteger(
+    meal.priceMin,
+    'BON_PLAN_MEAL_PRICE_UNDETERMINED',
+    'La borne minimale de ce montant libre est invalide.'
+  );
+  const max = requirePositiveInteger(
+    meal.priceMax,
+    'BON_PLAN_MEAL_PRICE_UNDETERMINED',
+    'La borne maximale de ce montant libre est invalide.'
+  );
+  // Déjà validé entier par le schéma zod (bonPlanLineSchema) — jamais arrondi ici.
+  const amount = line.freeAmount;
   if (!Number.isSafeInteger(amount) || amount < min || amount > max) {
     throw new ValidationError(
       `Le montant doit être un entier compris entre ${min} et ${max} FCFA.`,

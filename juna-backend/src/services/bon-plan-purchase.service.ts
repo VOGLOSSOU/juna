@@ -191,6 +191,9 @@ export class BonPlanPurchaseService {
             note: checkout.note,
           },
         });
+        // mealId n'est jamais une relation/FK (voir schema.prisma) : le plat a
+        // pu être supprimé pendant que le paiement était en cours, l'insertion
+        // des lignes figées depuis les instantanés ne doit jamais en dépendre.
         await tx.bonPlanOrderLine.createMany({
           data: lines.map((line) => ({
             orderId: order!.id,

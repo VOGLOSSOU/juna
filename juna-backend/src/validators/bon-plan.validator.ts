@@ -63,6 +63,10 @@ export const createBonPlanCheckoutSchema = bonPlanCompositionShape
     clientRequestId: z.string().uuid('Jeton de requête invalide'),
     phoneNumber: z.string().min(8).max(20),
     provider: z.string().min(1),
+    // Montant du dernier devis affiché au client (§6) : le paiement ne peut
+    // jamais débiter un montant que le client n'a pas explicitement vu et
+    // confirmé, même si le prix catalogue a changé entre les deux appels.
+    expectedTotalAmount: z.number().int().max(2147483647).positive(),
   })
   .strict()
   .superRefine(refineComposition);

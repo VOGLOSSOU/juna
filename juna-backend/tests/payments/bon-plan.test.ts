@@ -2,12 +2,14 @@ import { randomUUID } from 'crypto';
 import express from 'express';
 import request from 'supertest';
 import prisma from '@/config/database';
-import feexPayService from '@/services/feexpay.service';
+import feexPayService, { FeexPayRequestError } from '@/services/feexpay.service';
 import bonPlanOrderService from '@/services/bon-plan-order.service';
 import bonPlanRefundService from '@/services/bon-plan-refund.service';
 import bonPlanPayoutService from '@/services/bon-plan-payout.service';
+import bonPlanTicketService from '@/services/bon-plan-ticket.service';
 import paymentRoutes from '@/routes/payment.routes';
 import bonPlanRoutes from '@/routes/bon-plan.routes';
+import mealRoutes from '@/routes/meal.routes';
 import { errorHandler } from '@/middlewares/error.middleware';
 import { generateAccessToken } from '@/utils/jwt.util';
 
@@ -29,6 +31,7 @@ const app = express();
 app.use(express.json());
 app.use('/payments', paymentRoutes);
 app.use('/bons-plans', bonPlanRoutes);
+app.use('/meals', mealRoutes);
 app.use(errorHandler);
 const gateway = jest.mocked(feexPayService);
 
@@ -61,6 +64,7 @@ const checkoutBody = (overrides: Record<string, unknown> = {}) => ({
   clientRequestId: randomUUID(),
   phoneNumber: '+229 01 66 00 00 00',
   provider: 'MTN',
+  expectedTotalAmount: 3000,
   ...overrides,
 });
 
@@ -443,4 +447,230 @@ test('un lot de règlement regroupe les commandes reçues et se confirme manuell
 
   const stillDue = await bonPlanPayoutService.listDue(providerId);
   expect(stillDue.orders.map((o) => o.id)).not.toContain(orderId);
+});
+
+// ── Régressions signalées en revue ──────────────────────────────────────
+
+test('un prix qui a changé depuis le devis ne débite jamais le nouveau montant sans confirmation', async () => {
+  const meal = await prisma.meal.create({
+    data: {
+      providerId,
+      name: 'Plat revu en prix',
+      description: 'Pour le test de dérive de prix',
+      price: 3000,
+      mealType: 'LUNCH',
+      category: 'MAIN_COURSE',
+      imageUrl: 'https://example.invalid/drift.jpg',
+    },
+  });
+  try {
+    const quote = await request(app)
+      .post('/bons-plans/quotes')
+      .set(auth())
+      .send({ providerId, lines: [{ role: 'MAIN', mealId: meal.id, quantity: 1 }], deliveryMethod: 'PICKUP' });
+    expect(quote.body.data.totalAmount).toBe(3000);
+
+    await prisma.meal.update({ where: { id: meal.id }, data: { price: 4000 } });
+
+    const clientRequestId = randomUUID();
+    const res = await request(app)
+      .post('/bons-plans/checkouts')
+      .set(auth())
+      .send(
+        checkoutBody({
+          clientRequestId,
+          lines: [{ role: 'MAIN', mealId: meal.id, quantity: 1 }],
+          expectedTotalAmount: quote.body.data.totalAmount,
+        })
+      );
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('BON_PLAN_QUOTE_PRICE_CHANGED');
+    expect(gateway.requestToPay).not.toHaveBeenCalled();
+    expect(await prisma.bonPlanCheckout.findUnique({ where: { clientRequestId } })).toBeNull();
+  } finally {
+    await prisma.meal.delete({ where: { id: meal.id } });
+  }
+});
+
+test('un plat supprimé pendant le paiement n\'empêche jamais la commande de se créer', async () => {
+  const meal = await prisma.meal.create({
+    data: {
+      providerId,
+      name: 'Plat supprimé en vol',
+      description: 'Pour le test de suppression pendant le paiement',
+      price: 1200,
+      mealType: 'LUNCH',
+      category: 'MAIN_COURSE',
+      imageUrl: 'https://example.invalid/deleted.jpg',
+    },
+  });
+  const reference = randomUUID();
+  gateway.requestToPay.mockResolvedValueOnce({ reference, status: 'PENDING' } as any);
+  const res = await request(app)
+    .post('/bons-plans/checkouts')
+    .set(auth())
+    .send(checkoutBody({ lines: [{ role: 'MAIN', mealId: meal.id, quantity: 1 }], expectedTotalAmount: 1200 }));
+  expect(res.body.data.status).toBe('PROCESSING');
+
+  await prisma.meal.delete({ where: { id: meal.id } });
+
+  gateway.getDepositStatus.mockResolvedValueOnce({ reference, status: 'SUCCESSFUL', amount: 1200 } as any);
+  const hookRes = await webhook().send({ reference, status: 'SUCCESSFUL', amount: 1200 });
+  expect(hookRes.status).toBe(200);
+
+  const payment = await prisma.payment.findUniqueOrThrow({ where: { id: res.body.data.paymentId } });
+  expect(payment.status).toBe('SUCCESS');
+  const order = await prisma.bonPlanOrder.findFirstOrThrow({ where: { checkoutId: res.body.data.checkoutId } });
+  expect(order.status).toBe('PAID');
+  const [line] = await prisma.bonPlanOrderLine.findMany({ where: { orderId: order.id } });
+  // mealId n'est jamais une FK (voir schema.prisma) : conservé tel quel même
+  // si le plat n'existe plus, la ligne reste lisible via ses instantanés.
+  expect(line.mealId).toBe(meal.id);
+  expect(line.mealNameSnapshot).toBe('Plat supprimé en vol');
+  expect(line.unitPrice).toBe(1200);
+});
+
+test('rejouer une demande déjà payée réussit même si le plat a été désactivé entre-temps', async () => {
+  const meal = await prisma.meal.create({
+    data: {
+      providerId,
+      name: 'Plat désactivé après coup',
+      description: 'Pour le test de reprise après désactivation',
+      price: 1800,
+      mealType: 'LUNCH',
+      category: 'MAIN_COURSE',
+      imageUrl: 'https://example.invalid/deactivated.jpg',
+    },
+  });
+  const body = checkoutBody({ lines: [{ role: 'MAIN', mealId: meal.id, quantity: 1 }], expectedTotalAmount: 1800 });
+  const reference = randomUUID();
+  gateway.requestToPay.mockResolvedValueOnce({ reference, status: 'SUCCESSFUL', amount: 1800 } as any);
+  gateway.getDepositStatus.mockResolvedValueOnce({ reference, status: 'SUCCESSFUL', amount: 1800 } as any);
+  const first = await request(app).post('/bons-plans/checkouts').set(auth()).send(body);
+  expect(first.body.data.status).toBe('SUCCESS');
+
+  await prisma.meal.update({ where: { id: meal.id }, data: { isActive: false } });
+
+  gateway.requestToPay.mockClear();
+  const replay = await request(app).post('/bons-plans/checkouts').set(auth()).send(body);
+  expect(replay.status).toBe(200);
+  expect(replay.body.data.orderId).toBe(first.body.data.orderId);
+  expect(gateway.requestToPay).not.toHaveBeenCalled();
+});
+
+test('une réclamation rouverte rebloque le règlement déjà levé', async () => {
+  const orderId = await createPaidOrder();
+  await bonPlanOrderService.accept(orderId, providerUserId);
+  await bonPlanOrderService.confirmReceived(orderId, userId);
+
+  const ticket = await bonPlanTicketService.create(userId, orderId, {
+    category: 'QUALITY',
+    subject: 'Erreur de commande',
+    description: 'Mauvais plat livré',
+  });
+  let order = await prisma.bonPlanOrder.findUniqueOrThrow({ where: { id: orderId } });
+  expect(order.payoutBlockedAt).toBeTruthy();
+
+  await bonPlanTicketService.resolve(ticket.id, adminId, 'ADMIN', { status: 'RESOLVED' });
+  order = await prisma.bonPlanOrder.findUniqueOrThrow({ where: { id: orderId } });
+  expect(order.payoutBlockedAt).toBeNull();
+
+  await bonPlanTicketService.resolve(ticket.id, adminId, 'ADMIN', { status: 'IN_PROGRESS' });
+  order = await prisma.bonPlanOrder.findUniqueOrThrow({ where: { id: orderId } });
+  expect(order.payoutBlockedAt).toBeTruthy();
+});
+
+test('un prix catalogue décimal est rejeté, jamais silencieusement arrondi', async () => {
+  const meal = await prisma.meal.create({
+    data: {
+      providerId,
+      name: 'Plat prix décimal',
+      description: 'Pour le test de rejet des prix décimaux',
+      price: 3000.7,
+      mealType: 'LUNCH',
+      category: 'MAIN_COURSE',
+      imageUrl: 'https://example.invalid/decimal.jpg',
+    },
+  });
+  try {
+    const res = await request(app)
+      .post('/bons-plans/quotes')
+      .set(auth())
+      .send({ providerId, lines: [{ role: 'MAIN', mealId: meal.id, quantity: 1 }], deliveryMethod: 'PICKUP' });
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe('BON_PLAN_MEAL_PRICE_UNDETERMINED');
+  } finally {
+    await prisma.meal.delete({ where: { id: meal.id } });
+  }
+});
+
+test('un remboursement ne peut pas être ouvert une fois le règlement du restaurant déjà versé', async () => {
+  const orderId = await createPaidOrder();
+  await bonPlanOrderService.accept(orderId, providerUserId);
+  await bonPlanOrderService.confirmReceived(orderId, userId);
+  const lot = await bonPlanPayoutService.createLot(providerId);
+  await bonPlanPayoutService.confirmManualLot(lot.id, adminId, { reference: 'PAYOUT-REF-SETTLED' });
+
+  await expect(bonPlanRefundService.open(orderId, { reason: 'Réclamation tardive' })).rejects.toMatchObject({
+    code: 'BON_PLAN_ORDER_SETTLEMENT_REQUIRES_MANUAL_REVIEW',
+  });
+  const order = await prisma.bonPlanOrder.findUniqueOrThrow({ where: { id: orderId } });
+  expect(order.status).toBe('COMPLETED');
+  expect(await prisma.bonPlanRefund.findUnique({ where: { orderId } })).toBeNull();
+});
+
+test('le filtre de catégorie de /meals atteint bien le service', async () => {
+  const res = await request(app).get('/meals').query({ providerId, category: 'DRINK' });
+  expect(res.status).toBe(200);
+  const ids = res.body.data.map((m: any) => m.id);
+  expect(ids).toContain(addonMealId);
+  expect(ids).not.toContain(mainMealId);
+});
+
+test('rejouer un jeton après un échec définitif revalide le nouveau prix attendu avant tout nouvel appel FeexPay', async () => {
+  const clientRequestId = randomUUID();
+  gateway.requestToPay.mockRejectedValueOnce(new FeexPayRequestError(true, { status: 400 }));
+  const first = await request(app).post('/bons-plans/checkouts').set(auth()).send(checkoutBody({ clientRequestId }));
+  expect(first.body.data.status).toBe('FAILED');
+
+  gateway.requestToPay.mockClear();
+  const replay = await request(app)
+    .post('/bons-plans/checkouts')
+    .set(auth())
+    .send(checkoutBody({ clientRequestId, expectedTotalAmount: 1000 }));
+  expect(replay.status).toBe(409);
+  expect(replay.body.error.code).toBe('BON_PLAN_QUOTE_PRICE_CHANGED');
+  expect(gateway.requestToPay).not.toHaveBeenCalled();
+});
+
+test('omettre la variante choisie lors d\'un rejeu n\'est jamais traité comme la même demande', async () => {
+  const pricing = await prisma.mealPricing.findFirstOrThrow({ where: { mealId: variantMealId, label: 'Entier' } });
+  const clientRequestId = randomUUID();
+  gateway.requestToPay.mockResolvedValueOnce({ reference: randomUUID(), status: 'PENDING' } as any);
+  const first = await request(app)
+    .post('/bons-plans/checkouts')
+    .set(auth())
+    .send(
+      checkoutBody({
+        clientRequestId,
+        lines: [{ role: 'MAIN', mealId: variantMealId, pricingId: pricing.id, quantity: 1 }],
+        expectedTotalAmount: 3500,
+      })
+    );
+  expect(first.body.data.status).toBe('PROCESSING');
+
+  gateway.requestToPay.mockClear();
+  const replay = await request(app)
+    .post('/bons-plans/checkouts')
+    .set(auth())
+    .send(
+      checkoutBody({
+        clientRequestId,
+        lines: [{ role: 'MAIN', mealId: variantMealId, quantity: 1 }],
+        expectedTotalAmount: 3500,
+      })
+    );
+  expect(replay.status).toBe(409);
+  expect(replay.body.error.code).toBe('BON_PLAN_CHECKOUT_REQUEST_CONFLICT');
+  expect(gateway.requestToPay).not.toHaveBeenCalled();
 });

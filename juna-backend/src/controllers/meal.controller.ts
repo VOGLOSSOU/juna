@@ -53,6 +53,7 @@ export class MealController {
       const filters = {
         providerId: req.query.providerId as string,
         mealType: req.query.mealType as any,
+        category: req.query.category as any,
         isActive: req.query.isActive === 'true' ? true : req.query.isActive === 'false' ? false : undefined,
         search: req.query.search as string,
       };

@@ -405,7 +405,6 @@ model Meal {
   proposalMeals        SubscriptionProposalMeal[]
   junaOfferItems       JunaOfferItem[]
   junaOrders           Order[]
-  bonPlanOrderLines    BonPlanOrderLine[]
 
   @@index([providerId])
   @@index([mealType])
@@ -950,6 +949,9 @@ model BonPlanOrderLine {
   id                    String           @id @default(uuid()) @db.Uuid
   orderId               String           @db.Uuid
   role                  BonPlanLineRole
+  // Jamais une relation Prisma/FK vers Meal : un plat supprimé pendant un
+  // paiement en cours ne doit jamais faire échouer l'insertion de la ligne
+  // figée (§4.2). Purement informatif — toujours lire mealNameSnapshot.
   mealId                String?          @db.Uuid
   mealNameSnapshot      String
   priceMode             BonPlanPriceMode
@@ -960,7 +962,6 @@ model BonPlanOrderLine {
   includedItemsSnapshot Json?
 
   order BonPlanOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  meal  Meal?        @relation(fields: [mealId], references: [id])
 
   @@index([orderId])
   @@map("bon_plan_order_lines")

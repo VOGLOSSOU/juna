@@ -12,6 +12,25 @@ const REFUNDABLE_STATUSES: BonPlanOrderStatus[] = [
 ];
 
 export class BonPlanRefundService {
+  // Verrouille le lot de règlement associé à la commande, s'il existe, et
+  // refuse la suite si l'argent est déjà parti ou si son sort est incertain
+  // — seul un lot FAILED (argent jamais transféré) laisse passer. Le système
+  // ne sait pas retirer une commande d'un lot déjà constitué : au-delà de
+  // FAILED, c'est une résolution manuelle, jamais un remboursement silencieux
+  // pendant qu'un versement est déjà réussi ou en cours.
+  private async assertSettlementNotEngaged(tx: Prisma.TransactionClient, orderId: string) {
+    const payoutOrder = await tx.bonPlanPayoutOrder.findUnique({ where: { orderId } });
+    if (!payoutOrder) return;
+    await tx.$queryRaw`SELECT "id" FROM "bon_plan_payouts" WHERE "id" = ${payoutOrder.payoutId}::uuid FOR UPDATE`;
+    const payout = await tx.bonPlanPayout.findUniqueOrThrow({ where: { id: payoutOrder.payoutId } });
+    if (payout.status !== 'FAILED') {
+      throw new ConflictError(
+        'Le règlement de cette commande est déjà versé ou en cours au restaurant : une résolution manuelle est requise avant tout remboursement.',
+        'BON_PLAN_ORDER_SETTLEMENT_REQUIRES_MANUAL_REVIEW'
+      );
+    }
+  }
+
   // Pour une commande payée en dehors du refus automatique (ex. réclamation
   // sur une commande déjà reçue) — §8/§9. Un refus ouvre déjà son propre
   // dossier automatiquement (bon-plan-order.service.ts), jamais ici.
@@ -28,6 +47,7 @@ export class BonPlanRefundService {
           'BON_PLAN_ORDER_NOT_REFUNDABLE'
         );
       }
+      await this.assertSettlementNotEngaged(tx, orderId);
       await tx.bonPlanOrder.update({
         where: { id: orderId },
         data: { status: BonPlanOrderStatus.REFUND_PENDING, payoutBlockedAt: order.payoutBlockedAt ?? new Date() },
@@ -78,6 +98,7 @@ export class BonPlanRefundService {
       await lockBonPlanOrder(tx, initial.orderId);
       const refund = await tx.bonPlanRefund.findUniqueOrThrow({ where: { id } });
       if (refund.status === BonPlanRefundStatus.CONFIRMED) return refund;
+      await this.assertSettlementNotEngaged(tx, refund.orderId);
       const finalAmount = data.amount ?? refund.amount;
       if (finalAmount !== refund.amount) {
         throw new ValidationError('Le montant doit correspondre exactement au montant dû.', 'BON_PLAN_REFUND_AMOUNT_MISMATCH');
